@@ -1,8 +1,10 @@
 #include "stem/interp.h"
 
+#include "keel/algo.h"
 #include "keel/arena.h"
 #include "keel/array.h"
 #include "keel/math.h"
+#include "keel/thread_pool.h"
 
 using namespace keel;
 
@@ -304,6 +306,215 @@ f64 sample_2d_basic(MatRef<f64> v, const f64* vpad, const f64* x_grid, const f64
            tx * ty * v11;
 }
 
+template <typename ElemT>
+[[nodiscard]] ElemT make_interp_scalar(f64 v) noexcept {
+    if constexpr (IsSame<ElemT, c64>) {
+        return c64(v, 0.0);
+    } else {
+        return as<ElemT>(v);
+    }
+}
+
+template <typename ElemT>
+[[nodiscard]] ElemT make_interp_nan() noexcept {
+    if constexpr (IsSame<ElemT, c64>) {
+        return c64(kNaN, kNaN);
+    } else if constexpr (IsSame<ElemT, f32>) {
+        return kNaNF;
+    } else {
+        return kNaN;
+    }
+}
+
+template <typename ElemT>
+[[nodiscard]] ElemT interp_lerp_elem(ElemT v0, ElemT v1, f64 t) noexcept {
+    if constexpr (IsSame<ElemT, f32>) {
+        const f64 d0 = as<f64>(v0);
+        const f64 d1 = as<f64>(v1);
+        return as<f32>(d0 + (d1 - d0) * t);
+    } else {
+        return v0 + (v1 - v0) * t;
+    }
+}
+
+template <typename ElemT>
+void run_uniform_interp1_cols(const f64* xd, usize n, f64 inv_step, const ElemT* yd,
+                              usize y_stride, const f64* xqd, usize nq, Interp1Method method,
+                              ExtrapMode extrap, f64 fill, ElemT* od, usize o_stride,
+                              usize num_cols) noexcept {
+    const f64 x0 = xd[0];
+    const f64 x_end = xd[n - 1];
+    const ElemT nan_val = make_interp_nan<ElemT>();
+    const ElemT const_fill =
+        (extrap == ExtrapMode::Constant) ? make_interp_scalar<ElemT>(fill) : nan_val;
+    const usize max_i = n - 2;
+
+    auto find_uniform_idx = [&](f64 q) noexcept -> usize {
+        const f64 u = (q - x0) * inv_step;
+        usize idx = (u <= 0.0) ? usize{0} : keel::min<usize>(as<usize>(u), max_i);
+        if (q < xd[idx] && idx > 0) {
+            --idx;
+        } else if (q > xd[idx + 1] && idx < max_i) {
+            ++idx;
+        }
+        return idx;
+    };
+
+    auto eval_col_range = [&](usize q0, usize q1, usize c0, usize c1) noexcept {
+        for (usize col = c0; col < c1; ++col) {
+            const ElemT* y_col = yd + col * y_stride;
+            ElemT* o_col = od + col * o_stride;
+            if (method == Interp1Method::Linear) {
+                for (usize k = q0; k < q1; ++k) {
+                    const f64 q = xqd[k];
+                    if (is_nan(q)) {
+                        o_col[k] = nan_val;
+                        continue;
+                    }
+                    if (q < x0 || q > x_end) {
+                        if (extrap == ExtrapMode::Method) {
+                            const usize idx = (q < x0) ? usize{0} : max_i;
+                            const f64 t = (q - xd[idx]) / (xd[idx + 1] - xd[idx]);
+                            o_col[k] = interp_lerp_elem(y_col[idx], y_col[idx + 1], t);
+                        } else {
+                            o_col[k] = const_fill;
+                        }
+                        continue;
+                    }
+                    if (q == x_end) {
+                        o_col[k] = y_col[n - 1];
+                        continue;
+                    }
+                    const usize idx = find_uniform_idx(q);
+                    const f64 t = (q - xd[idx]) / (xd[idx + 1] - xd[idx]);
+                    o_col[k] = interp_lerp_elem(y_col[idx], y_col[idx + 1], t);
+                }
+            } else if (method == Interp1Method::Nearest) {
+                for (usize k = q0; k < q1; ++k) {
+                    const f64 q = xqd[k];
+                    if (is_nan(q)) {
+                        o_col[k] = nan_val;
+                        continue;
+                    }
+                    if (q < x0 || q > x_end) {
+                        o_col[k] = (extrap == ExtrapMode::Method) ? ((q < x0) ? y_col[0] : y_col[n - 1])
+                                                                  : const_fill;
+                        continue;
+                    }
+                    if (q == x_end) {
+                        o_col[k] = y_col[n - 1];
+                        continue;
+                    }
+                    const usize idx = find_uniform_idx(q);
+                    const f64 mid = 0.5 * (xd[idx] + xd[idx + 1]);
+                    o_col[k] = (q >= mid) ? y_col[idx + 1] : y_col[idx];
+                }
+            } else if (method == Interp1Method::Previous) {
+                for (usize k = q0; k < q1; ++k) {
+                    const f64 q = xqd[k];
+                    if (is_nan(q)) {
+                        o_col[k] = nan_val;
+                        continue;
+                    }
+                    if (q < x0) {
+                        o_col[k] = (extrap == ExtrapMode::Constant) ? const_fill : nan_val;
+                        continue;
+                    }
+                    if (q > x_end) {
+                        o_col[k] = (extrap == ExtrapMode::Method) ? y_col[n - 1] : const_fill;
+                        continue;
+                    }
+                    if (q == x_end) {
+                        o_col[k] = y_col[n - 1];
+                        continue;
+                    }
+                    const f64 u = (q - x0) * inv_step;
+                    usize idx = (u <= 0.0) ? usize{0} : keel::min<usize>(as<usize>(u), max_i);
+                    if (q < xd[idx] && idx > 0) {
+                        --idx;
+                    } else if (q >= xd[idx + 1] && idx < max_i) {
+                        ++idx;
+                    }
+                    o_col[k] = (q >= xd[idx + 1]) ? y_col[idx + 1] : y_col[idx];
+                }
+            } else {
+                for (usize k = q0; k < q1; ++k) {
+                    const f64 q = xqd[k];
+                    if (is_nan(q)) {
+                        o_col[k] = nan_val;
+                        continue;
+                    }
+                    if (q > x_end) {
+                        o_col[k] = (extrap == ExtrapMode::Constant) ? const_fill : nan_val;
+                        continue;
+                    }
+                    if (q < x0) {
+                        o_col[k] = (extrap == ExtrapMode::Method) ? y_col[0] : const_fill;
+                        continue;
+                    }
+                    if (q == x0) {
+                        o_col[k] = y_col[0];
+                        continue;
+                    }
+                    const usize idx = find_uniform_idx(q);
+                    o_col[k] = (q == xd[idx]) ? y_col[idx] : y_col[idx + 1];
+                }
+            }
+        }
+    };
+
+    if (num_cols >= 2 && num_cols * nq >= 16384) {
+        keel::parallel_for(num_cols, 1,
+                           [&](usize c0, usize c1) { eval_col_range(0, nq, c0, c1); });
+    } else if (num_cols == 1 && nq >= 16384) {
+        keel::parallel_for(nq, 8192,
+                           [&](usize q0, usize q1) { eval_col_range(q0, q1, 0, 1); });
+    } else {
+        eval_col_range(0, nq, 0, num_cols);
+    }
+}
+
+template <typename ElemT>
+Error validate_interp1_cols(ArrayRef<f64> x, MatRef<ElemT> y, ArrayRef<f64> xq,
+                            const Interp1Options& opts, MutMatRef<ElemT> out, f64& inv_step,
+                            bool& uniform_asc, bool& early_ok) noexcept {
+    early_ok = false;
+    uniform_asc = false;
+    inv_step = 0.0;
+
+    const usize n = x.size();
+    const usize nq = xq.size();
+    if (n < 2 || !is_strictly_increasing(x)) {
+        return ErrorCode::InvalidArgument;
+    }
+    if (y.cols() == 0) {
+        if (!out.empty()) return ErrorCode::InvalidArgument;
+        early_ok = true;
+        return Error::ok();
+    }
+    if (y.rows() != n) {
+        return ErrorCode::InvalidArgument;
+    }
+    if (nq == 0) {
+        if (!out.empty()) return ErrorCode::InvalidArgument;
+        early_ok = true;
+        return Error::ok();
+    }
+    if (out.rows() != nq || out.cols() != y.cols()) {
+        return ErrorCode::InvalidArgument;
+    }
+
+    const bool is_local_piecewise =
+        (opts.method == Interp1Method::Linear || opts.method == Interp1Method::Nearest ||
+         opts.method == Interp1Method::Previous || opts.method == Interp1Method::Next);
+    if (is_local_piecewise && is_uniform_grid(x)) {
+        const f64 step = (x[n - 1] - x[0]) / as<f64>(n - 1);
+        inv_step = 1.0 / step;
+        uniform_asc = (step > 0.0) && is_finite(step) && is_finite(inv_step);
+    }
+    return Error::ok();
+}
+
 } // namespace
 
 // ============================================================================
@@ -489,8 +700,150 @@ Error interp1(ArrayRef<f64> x, ArrayRef<f64> y, ArrayRef<f64> xq, const Interp1O
     return Error::ok();
 }
 
-// ============================================================================
-// 3. Piecewise Polynomial Builders & Evaluation (PP-Form)
+Error interp1_cols(ArrayRef<f64> x, MatRef<f64> y, ArrayRef<f64> xq, const Interp1Options& opts,
+                   MutMatRef<f64> out, Allocator* alloc) {
+    f64 inv_step = 0.0;
+    bool uniform_asc = false;
+    bool early_ok = false;
+    const Error verr =
+        validate_interp1_cols(x, y, xq, opts, out, inv_step, uniform_asc, early_ok);
+    if (verr.is_err() || early_ok) return verr;
+
+    const usize n = x.size();
+    const usize nq = xq.size();
+    const usize cols = y.cols();
+
+    if (uniform_asc) {
+        run_uniform_interp1_cols<f64>(x.data(), n, inv_step, y.data(), n, xq.data(), nq,
+                                      opts.method, opts.extrap, opts.extrap_val, out.data(), nq,
+                                      cols);
+        return Error::ok();
+    }
+
+    if (cols >= 2 && cols * nq >= 4096) {
+        keel::parallel_for(cols, 1, [&](usize c0, usize c1) {
+            ArenaTemp ws = get_scratch();
+            Allocator* salloc = ws.allocator();
+            for (usize j = c0; j < c1; ++j) {
+                (void)interp1(x, y.col(j), xq, opts, out.col(j), salloc);
+            }
+        });
+    } else {
+        ArenaTemp scratch = get_scratch(alloc);
+        Allocator* salloc = scratch.allocator();
+        for (usize j = 0; j < cols; ++j) {
+            const Error err = interp1(x, y.col(j), xq, opts, out.col(j), salloc);
+            if (err.is_err()) return err;
+        }
+    }
+    return Error::ok();
+}
+
+Error interp1_cols_f32(ArrayRef<f64> x, MatRef<f32> y, ArrayRef<f64> xq, const Interp1Options& opts,
+                       MutMatRef<f32> out, Allocator* alloc) {
+    f64 inv_step = 0.0;
+    bool uniform_asc = false;
+    bool early_ok = false;
+    const Error verr =
+        validate_interp1_cols(x, y, xq, opts, out, inv_step, uniform_asc, early_ok);
+    if (verr.is_err() || early_ok) return verr;
+
+    const usize n = x.size();
+    const usize nq = xq.size();
+    const usize cols = y.cols();
+
+    if (uniform_asc) {
+        run_uniform_interp1_cols<f32>(x.data(), n, inv_step, y.data(), n, xq.data(), nq,
+                                      opts.method, opts.extrap, opts.extrap_val, out.data(), nq,
+                                      cols);
+        return Error::ok();
+    }
+
+    auto run_cols = [&](usize c0, usize c1, Allocator* salloc) {
+        Array<f64> y64(n, salloc);
+        Array<f64> o64(nq, salloc);
+        for (usize j = c0; j < c1; ++j) {
+            const ArrayRef<f32> src = y.col(j);
+            for (usize i = 0; i < n; ++i) {
+                y64[i] = as<f64>(src[i]);
+            }
+            (void)interp1(x, y64.as_ref(), xq, opts, o64.as_mut_ref(), salloc);
+            const MutArrayRef<f32> dst = out.col(j);
+            for (usize k = 0; k < nq; ++k) {
+                dst[k] = as<f32>(o64[k]);
+            }
+        }
+    };
+
+    if (cols >= 2 && cols * nq >= 4096) {
+        keel::parallel_for(cols, 1, [&](usize c0, usize c1) {
+            ArenaTemp ws = get_scratch();
+            run_cols(c0, c1, ws.allocator());
+        });
+    } else {
+        ArenaTemp scratch = get_scratch(alloc);
+        run_cols(0, cols, scratch.allocator());
+    }
+    return Error::ok();
+}
+
+Error interp1_cols_c64(ArrayRef<f64> x, MatRef<c64> y, ArrayRef<f64> xq, const Interp1Options& opts,
+                       MutMatRef<c64> out, Allocator* alloc) {
+    f64 inv_step = 0.0;
+    bool uniform_asc = false;
+    bool early_ok = false;
+    const Error verr =
+        validate_interp1_cols(x, y, xq, opts, out, inv_step, uniform_asc, early_ok);
+    if (verr.is_err() || early_ok) return verr;
+
+    const usize n = x.size();
+    const usize nq = xq.size();
+    const usize cols = y.cols();
+
+    if (uniform_asc) {
+        run_uniform_interp1_cols<c64>(x.data(), n, inv_step, y.data(), n, xq.data(), nq,
+                                      opts.method, opts.extrap, opts.extrap_val, out.data(), nq,
+                                      cols);
+        return Error::ok();
+    }
+
+    const Interp1Options imag_opts{
+        opts.method,
+        opts.extrap,
+        (opts.extrap == ExtrapMode::Constant) ? 0.0 : opts.extrap_val,
+    };
+
+    auto run_cols = [&](usize c0, usize c1, Allocator* salloc) {
+        Array<f64> yr(n, salloc);
+        Array<f64> yi(n, salloc);
+        Array<f64> rr(nq, salloc);
+        Array<f64> ri(nq, salloc);
+        for (usize j = c0; j < c1; ++j) {
+            const ArrayRef<c64> src = y.col(j);
+            for (usize i = 0; i < n; ++i) {
+                yr[i] = src[i].real();
+                yi[i] = src[i].imag();
+            }
+            (void)interp1(x, yr.as_ref(), xq, opts, rr.as_mut_ref(), salloc);
+            (void)interp1(x, yi.as_ref(), xq, imag_opts, ri.as_mut_ref(), salloc);
+            const MutArrayRef<c64> dst = out.col(j);
+            for (usize k = 0; k < nq; ++k) {
+                dst[k] = c64(rr[k], ri[k]);
+            }
+        }
+    };
+
+    if (cols >= 2 && cols * nq >= 4096) {
+        keel::parallel_for(cols, 1, [&](usize c0, usize c1) {
+            ArenaTemp ws = get_scratch();
+            run_cols(c0, c1, ws.allocator());
+        });
+    } else {
+        ArenaTemp scratch = get_scratch(alloc);
+        run_cols(0, cols, scratch.allocator());
+    }
+    return Error::ok();
+}
 // ============================================================================
 
 Error spline_pp_coefs(ArrayRef<f64> x, ArrayRef<f64> y, MutMatRef<f64> coefs,
@@ -828,6 +1181,151 @@ Error interp3_pointwise(VolRef<f64> v, ArrayRef<f64> x_grid, ArrayRef<f64> y_gri
         const f64 c0 = (1.0 - ty) * c00 + ty * c10;
         const f64 c1 = (1.0 - ty) * c01 + ty * c11;
         out[q] = (1.0 - tz) * c0 + tz * c1;
+    }
+    return Error::ok();
+}
+
+Array<f64> extract_grid_axis(ArrayRef<f64> grid, usize rows, usize cols, usize pages,
+                             i32 preferred_axis, Allocator* alloc) {
+    const usize p = (pages == 0) ? usize{1} : pages;
+    usize page_stride = 0;
+    usize total = 0;
+    if (!keel::detail::checked_mul_usize(rows, cols, page_stride) ||
+        !keel::detail::checked_mul_usize(page_stride, p, total) || grid.size() < total) {
+        return Array<f64>(alloc);
+    }
+
+    if (p <= 1 && (rows <= 1 || cols <= 1)) {
+        Array<f64> out(grid.size(), alloc);
+        if (!grid.empty()) {
+            keel::copy_n(grid.data(), grid.size(), out.data());
+        }
+        return out;
+    }
+
+    auto extract_along = [&](i32 dim) {
+        const usize n = (dim == 0) ? rows : (dim == 1) ? cols : p;
+        Array<f64> v(n, alloc);
+        for (usize k = 0; k < n; ++k) {
+            const usize flat =
+                (dim == 0) ? k : (dim == 1) ? (k * rows) : (k * page_stride);
+            v[k] = grid[flat];
+        }
+        return v;
+    };
+
+    auto is_const = [](const Array<f64>& v) noexcept {
+        if (v.size() < 2) return true;
+        for (usize i = 1; i < v.size(); ++i) {
+            if (v[i] != v[0]) return false;
+        }
+        return true;
+    };
+
+    const i32 pref = ((preferred_axis % 3) + 3) % 3;
+    for (i32 tries = 0; tries < 3; ++tries) {
+        const i32 dim = (pref + tries) % 3;
+        if (dim == 2 && p <= 1) continue;
+        Array<f64> v = extract_along(dim);
+        if (!is_const(v)) {
+            return v;
+        }
+    }
+    return extract_along(pref);
+}
+
+void fill_index_grid_1based(MutArrayRef<f64> out) noexcept {
+    for (usize i = 0; i < out.size(); ++i) {
+        out[i] = as<f64>(i + 1);
+    }
+}
+
+Error interpn_pointwise(ArrayRef<f64> v, ArrayRef<usize> v_shape, ArrayRef<ArrayRef<f64>> grids,
+                        ArrayRef<ArrayRef<f64>> queries, InterpNMethod method,
+                        MutArrayRef<f64> out, Allocator* scratch_alloc) {
+    const usize ndim = v_shape.size();
+    if (ndim == 0 || ndim >= sizeof(usize) * 8 || grids.size() != ndim ||
+        queries.size() != ndim) {
+        return ErrorCode::InvalidArgument;
+    }
+
+    ArenaTemp scratch = get_scratch(scratch_alloc);
+    Allocator* sa = scratch.allocator();
+
+    Array<usize> v_strides(ndim, usize{1}, sa);
+    usize stride_acc = 1;
+    for (usize d = 0; d < ndim; ++d) {
+        const usize sd = v_shape[d];
+        if (sd < 2 || grids[d].size() != sd || !is_strictly_increasing(grids[d])) {
+            return ErrorCode::InvalidArgument;
+        }
+        v_strides[d] = stride_acc;
+        if (!keel::detail::checked_mul_usize(stride_acc, sd, stride_acc)) {
+            return ErrorCode::InvalidArgument;
+        }
+    }
+    if (v.size() < stride_acc) {
+        return ErrorCode::InvalidArgument;
+    }
+
+    const usize n_query = out.size();
+    for (usize d = 0; d < ndim; ++d) {
+        const usize qlen = queries[d].size();
+        if (qlen != n_query && qlen != 1) {
+            return ErrorCode::InvalidArgument;
+        }
+    }
+    if (n_query == 0) {
+        return Error::ok();
+    }
+
+    Array<usize> idx0(ndim, sa);
+    Array<f64> frac(ndim, sa);
+    const usize n_corners = usize{1} << ndim;
+
+    for (usize q = 0; q < n_query; ++q) {
+        bool out_of_bounds = false;
+        for (usize d = 0; d < ndim; ++d) {
+            const ArrayRef<f64> xq_ref = queries[d];
+            const f64 xq = xq_ref[xq_ref.size() == 1 ? usize{0} : q];
+            const ArrayRef<f64> g = grids[d];
+            if (is_nan(xq) || xq < g[0] || xq > g[g.size() - 1]) {
+                out_of_bounds = true;
+                break;
+            }
+            const usize ub = keel::upper_bound(g, xq);
+            usize i0 = (ub == 0) ? usize{0} : (ub - 1);
+            if (i0 >= g.size() - 1) i0 = g.size() - 2;
+            const f64 denom = g[i0 + 1] - g[i0];
+            idx0[d] = i0;
+            frac[d] = (denom != 0.0) ? (xq - g[i0]) / denom : 0.0;
+        }
+        if (out_of_bounds) {
+            out[q] = kNaN;
+            continue;
+        }
+        if (method == InterpNMethod::Nearest) {
+            usize lin = 0;
+            for (usize d = 0; d < ndim; ++d) {
+                const usize pick = idx0[d] + (frac[d] >= 0.5 ? usize{1} : usize{0});
+                lin += pick * v_strides[d];
+            }
+            out[q] = v[lin];
+        } else {
+            f64 acc = 0.0;
+            for (usize mask = 0; mask < n_corners; ++mask) {
+                f64 w = 1.0;
+                usize lin = 0;
+                for (usize d = 0; d < ndim; ++d) {
+                    const bool hi = ((mask >> d) & usize{1}) != 0;
+                    const f64 fd = frac[d];
+                    w *= hi ? fd : (1.0 - fd);
+                    lin += (idx0[d] + (hi ? usize{1} : usize{0})) * v_strides[d];
+                }
+                acc += w * v[lin];
+            }
+            out[q] = acc;
+        }
     }
     return Error::ok();
 }

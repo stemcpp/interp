@@ -273,6 +273,310 @@ void test_spline_pp_calculus() {
     CHECK_NEAR(iy[1], 1.5 * 1.5 * 1.5 / 3.0, 1e-12);
 }
 
+void test_interp1_cols() {
+    using stem::interp::ExtrapMode;
+    using stem::interp::Interp1Method;
+    using stem::interp::Interp1Options;
+
+    // 1. Uniform grid f64 multi-column across Linear / Nearest / Previous / Next + extrap modes.
+    const keel::f64 xu[4] = {0.0, 1.0, 2.0, 3.0};
+    // Column 0: y = 2*x; Column 1: y = x^2
+    const keel::f64 yu[8] = {0.0, 2.0, 4.0, 6.0, 0.0, 1.0, 4.0, 9.0};
+    const keel::MatRef<keel::f64> yu_ref(yu, 4, 2);
+    const keel::f64 xq[6] = {-0.5, 0.0, 1.5, 2.0, 3.0, 3.5};
+    keel::f64 out[12] = {};
+    keel::MutMatRef<keel::f64> out_ref(out, 6, 2);
+
+    CHECK(stem::interp::interp1_cols({xu, 4}, yu_ref, {xq, 6},
+                                     Interp1Options{Interp1Method::Linear, ExtrapMode::Default},
+                                     out_ref)
+              .is_ok());
+    CHECK(keel::is_nan(out_ref(0, 0)) && keel::is_nan(out_ref(0, 1)));
+    CHECK_NEAR(out_ref(1, 0), 0.0, 1e-14);
+    CHECK_NEAR(out_ref(2, 0), 3.0, 1e-14);
+    CHECK_NEAR(out_ref(2, 1), 2.5, 1e-14);
+    CHECK_NEAR(out_ref(4, 1), 9.0, 1e-14);
+    CHECK(keel::is_nan(out_ref(5, 0)) && keel::is_nan(out_ref(5, 1)));
+
+    CHECK(stem::interp::interp1_cols({xu, 4}, yu_ref, {xq, 6},
+                                     Interp1Options{Interp1Method::Linear, ExtrapMode::Method},
+                                     out_ref)
+              .is_ok());
+    CHECK_NEAR(out_ref(0, 0), -1.0, 1e-14);
+    CHECK_NEAR(out_ref(0, 1), -0.5, 1e-14);
+    CHECK_NEAR(out_ref(5, 0), 7.0, 1e-14);
+    CHECK_NEAR(out_ref(5, 1), 11.5, 1e-14);
+
+    CHECK(stem::interp::interp1_cols(
+              {xu, 4}, yu_ref, {xq, 6},
+              Interp1Options{Interp1Method::Linear, ExtrapMode::Constant, -7.0}, out_ref)
+              .is_ok());
+    CHECK_NEAR(out_ref(0, 0), -7.0, 1e-14);
+    CHECK_NEAR(out_ref(5, 1), -7.0, 1e-14);
+
+    // Nearest tie-break at 1.5 -> index 2 (x = 2.0)
+    CHECK(stem::interp::interp1_cols({xu, 4}, yu_ref, {xq, 6},
+                                     Interp1Options{Interp1Method::Nearest, ExtrapMode::Method},
+                                     out_ref)
+              .is_ok());
+    CHECK_NEAR(out_ref(0, 1), 0.0, 1e-14);
+    CHECK_NEAR(out_ref(2, 0), 4.0, 1e-14);
+    CHECK_NEAR(out_ref(2, 1), 4.0, 1e-14);
+    CHECK_NEAR(out_ref(5, 1), 9.0, 1e-14);
+
+    // Previous / Next at knots and boundaries
+    CHECK(stem::interp::interp1_cols({xu, 4}, yu_ref, {xq, 6},
+                                     Interp1Options{Interp1Method::Previous, ExtrapMode::Method},
+                                     out_ref)
+              .is_ok());
+    CHECK(keel::is_nan(out_ref(0, 0)));
+    CHECK_NEAR(out_ref(1, 0), 0.0, 1e-14);
+    CHECK_NEAR(out_ref(2, 1), 1.0, 1e-14);
+    CHECK_NEAR(out_ref(3, 1), 4.0, 1e-14);
+    CHECK_NEAR(out_ref(4, 1), 9.0, 1e-14);
+    CHECK_NEAR(out_ref(5, 1), 9.0, 1e-14);
+
+    CHECK(stem::interp::interp1_cols({xu, 4}, yu_ref, {xq, 6},
+                                     Interp1Options{Interp1Method::Next, ExtrapMode::Method},
+                                     out_ref)
+              .is_ok());
+    CHECK_NEAR(out_ref(0, 1), 0.0, 1e-14);
+    CHECK_NEAR(out_ref(1, 1), 0.0, 1e-14);
+    CHECK_NEAR(out_ref(2, 1), 4.0, 1e-14);
+    CHECK_NEAR(out_ref(3, 1), 4.0, 1e-14);
+    CHECK_NEAR(out_ref(4, 1), 9.0, 1e-14);
+    CHECK(keel::is_nan(out_ref(5, 1)));
+
+    // NaN query
+    const keel::f64 xq_nan[2] = {1.0, keel::kNaN};
+    keel::f64 out_nan[4] = {};
+    CHECK(stem::interp::interp1_cols({xu, 4}, yu_ref, {xq_nan, 2},
+                                     Interp1Options{Interp1Method::Linear, ExtrapMode::Constant, 1.0},
+                                     keel::MutMatRef<keel::f64>(out_nan, 2, 2))
+              .is_ok());
+    CHECK(keel::is_nan(out_nan[1]) && keel::is_nan(out_nan[3]));
+
+    // 2. Non-uniform Spline multi-column f64
+    const keel::f64 xnu[4] = {0.0, 0.5, 2.0, 3.0};
+    keel::f64 ynu[8] = {};
+    for (keel::usize i = 0; i < 4; ++i) {
+        ynu[i] = xnu[i] * xnu[i];
+        ynu[4 + i] = xnu[i] * xnu[i] * xnu[i];
+    }
+    const keel::f64 qnu[2] = {1.25, 2.5};
+    keel::f64 onu[4] = {};
+    keel::MutMatRef<keel::f64> onu_ref(onu, 2, 2);
+    CHECK(stem::interp::interp1_cols({xnu, 4}, keel::MatRef<keel::f64>(ynu, 4, 2), {qnu, 2},
+                                     Interp1Options{Interp1Method::Spline}, onu_ref)
+              .is_ok());
+    CHECK_NEAR(onu_ref(0, 0), 1.25 * 1.25, 1e-12);
+    CHECK_NEAR(onu_ref(1, 0), 2.5 * 2.5, 1e-12);
+    CHECK_NEAR(onu_ref(0, 1), 1.25 * 1.25 * 1.25, 1e-12);
+    CHECK_NEAR(onu_ref(1, 1), 2.5 * 2.5 * 2.5, 1e-12);
+
+    // 3. f32 uniform & non-uniform (including f64-intermediate rounding)
+    const keel::f32 y32[8] = {1.0e7f, 1.0e7f + 1.0f, 1.0e7f + 2.0f, 1.0e7f + 3.0f,
+                              0.0f, 2.0f, 4.0f, 6.0f};
+    keel::f32 o32[4] = {};
+    keel::MutMatRef<keel::f32> o32_ref(o32, 2, 2);
+    const keel::f64 q32[2] = {0.5, 2.5};
+    CHECK(stem::interp::interp1_cols_f32({xu, 4}, keel::MatRef<keel::f32>(y32, 4, 2), {q32, 2},
+                                         Interp1Options{Interp1Method::Linear}, o32_ref)
+              .is_ok());
+    CHECK_NEAR(keel::as<keel::f64>(o32_ref(0, 0)), 1.0e7 + 0.5, 1.0);
+    CHECK_NEAR(keel::as<keel::f64>(o32_ref(0, 1)), 1.0, 1e-6);
+    CHECK_NEAR(keel::as<keel::f64>(o32_ref(1, 1)), 5.0, 1e-6);
+
+    CHECK(stem::interp::interp1_cols_f32({xnu, 4}, keel::MatRef<keel::f32>(y32, 4, 2), {qnu, 2},
+                                         Interp1Options{Interp1Method::Linear}, o32_ref)
+              .is_ok());
+    CHECK_NEAR(keel::as<keel::f64>(o32_ref(0, 1)), 3.0, 1e-5);
+    CHECK_NEAR(keel::as<keel::f64>(o32_ref(1, 1)), 5.0, 1e-5);
+
+    // 4. c64 uniform & non-uniform + Constant extrap + NaN query
+    const keel::c64 yc[8] = {
+        {0.0, 1.0}, {1.0, 3.0}, {2.0, 5.0}, {3.0, 7.0},
+        {0.0, 0.0}, {1.0, -1.0}, {4.0, -4.0}, {9.0, -9.0},
+    };
+    keel::c64 oc[8] = {};
+    keel::MutMatRef<keel::c64> oc_ref(oc, 4, 2);
+    const keel::f64 qc[4] = {-1.0, 1.5, 2.5, keel::kNaN};
+    CHECK(stem::interp::interp1_cols_c64(
+              {xu, 4}, keel::MatRef<keel::c64>(yc, 4, 2), {qc, 4},
+              Interp1Options{Interp1Method::Linear, ExtrapMode::Constant, 42.0}, oc_ref)
+              .is_ok());
+    CHECK_NEAR(oc_ref(0, 0).real(), 42.0, 1e-14);
+    CHECK_NEAR(oc_ref(0, 0).imag(), 0.0, 1e-14);
+    CHECK_NEAR(oc_ref(1, 0).real(), 1.5, 1e-14);
+    CHECK_NEAR(oc_ref(1, 0).imag(), 4.0, 1e-14);
+    CHECK(keel::is_nan(oc_ref(3, 0).real()) && keel::is_nan(oc_ref(3, 0).imag()));
+
+    // Non-uniform c64 spline
+    keel::c64 ycn[4] = {};
+    for (keel::usize i = 0; i < 4; ++i) {
+        ycn[i] = keel::c64(xnu[i] * xnu[i], -2.0 * xnu[i] * xnu[i]);
+    }
+    keel::c64 ocn[4] = {};
+    keel::MutMatRef<keel::c64> ocn_ref(ocn, 4, 1);
+    CHECK(stem::interp::interp1_cols_c64(
+              {xnu, 4}, keel::MatRef<keel::c64>(ycn, 4, 1), {qc, 4},
+              Interp1Options{Interp1Method::Spline, ExtrapMode::Constant, 5.0}, ocn_ref)
+              .is_ok());
+    CHECK_NEAR(ocn_ref(0, 0).real(), 5.0, 1e-12);
+    CHECK_NEAR(ocn_ref(0, 0).imag(), 0.0, 1e-12);
+    CHECK_NEAR(ocn_ref(1, 0).real(), 1.5 * 1.5, 1e-12);
+    CHECK_NEAR(ocn_ref(1, 0).imag(), -2.0 * 1.5 * 1.5, 1e-12);
+
+    // 5. Large parallel path (cols >= 2 && cols * nq >= 16384)
+    {
+        constexpr keel::usize kCols = 4;
+        constexpr keel::usize kNq = 5000;
+        keel::Array<keel::f64> yp(4 * kCols);
+        for (keel::usize c = 0; c < kCols; ++c) {
+            for (keel::usize r = 0; r < 4; ++r) {
+                yp[c * 4 + r] = keel::as<keel::f64>(c + 1) * xu[r];
+            }
+        }
+        keel::Array<keel::f64> xqp(kNq);
+        for (keel::usize k = 0; k < kNq; ++k) {
+            xqp[k] = 3.0 * (keel::as<keel::f64>(k) / keel::as<keel::f64>(kNq - 1));
+        }
+        keel::Array<keel::f64> op(kNq * kCols);
+        keel::MutMatRef<keel::f64> op_ref(op.as_mut_ref(), kNq, kCols);
+        CHECK(stem::interp::interp1_cols({xu, 4}, keel::MatRef<keel::f64>(yp.as_ref(), 4, kCols),
+                                         xqp.as_ref(), Interp1Options{Interp1Method::Linear},
+                                         op_ref)
+                  .is_ok());
+        CHECK_NEAR(op_ref(1234, 2), 3.0 * xqp[1234], 1e-12);
+        CHECK(stem::interp::interp1_cols({xu, 4}, keel::MatRef<keel::f64>(yp.as_ref(), 4, kCols),
+                                         xqp.as_ref(), Interp1Options{Interp1Method::Spline},
+                                         op_ref)
+                  .is_ok());
+        CHECK_NEAR(op_ref(2345, 3), 4.0 * xqp[2345], 1e-12);
+    }
+
+    // 6. Empty & invalid cases
+    const keel::f64 empty_q[1] = {0.0};
+    CHECK(stem::interp::interp1_cols({xu, 4}, yu_ref, keel::ArrayRef<keel::f64>{},
+                                     Interp1Options{}, keel::MutMatRef<keel::f64>{})
+              .is_ok());
+    CHECK(stem::interp::interp1_cols({xu, 4}, keel::MatRef<keel::f64>{}, {empty_q, 1},
+                                     Interp1Options{}, keel::MutMatRef<keel::f64>{})
+              .is_ok());
+    CHECK(!stem::interp::interp1_cols({xu, 1}, yu_ref, {xq, 6}, Interp1Options{}, out_ref).is_ok());
+    CHECK(!stem::interp::interp1_cols({xu, 3}, yu_ref, {xq, 6}, Interp1Options{}, out_ref).is_ok());
+    CHECK(!stem::interp::interp1_cols({xu, 4}, yu_ref, {xq, 5}, Interp1Options{}, out_ref).is_ok());
+    CHECK(!stem::interp::interp1_cols({xu, 4}, yu_ref, {xq, 6}, Interp1Options{},
+                                      keel::MutMatRef<keel::f64>(out, 6, 1))
+               .is_ok());
+}
+
+void test_grid_helpers_and_interpn() {
+    // 1. fill_index_grid_1based
+    keel::f64 idx_buf[5] = {};
+    stem::interp::fill_index_grid_1based({idx_buf, 5});
+    for (keel::usize i = 0; i < 5; ++i) {
+        CHECK_NEAR(idx_buf[i], keel::as<keel::f64>(i + 1), 1e-15);
+    }
+    stem::interp::fill_index_grid_1based(keel::MutArrayRef<keel::f64>{});
+
+    // 2. extract_grid_axis
+    // 2D meshgrid: X varies along cols (dim 1), Y varies along rows (dim 0)
+    // shape (rows=2, cols=3, pages=1)
+    const keel::f64 mesh_x[6] = {10.0, 10.0, 20.0, 20.0, 30.0, 30.0};
+    const keel::f64 mesh_y[6] = {1.0, 2.0, 1.0, 2.0, 1.0, 2.0};
+    auto ax_x = stem::interp::extract_grid_axis({mesh_x, 6}, 2, 3, 1, 1);
+    CHECK(ax_x.size() == 3);
+    CHECK_NEAR(ax_x[0], 10.0, 1e-15);
+    CHECK_NEAR(ax_x[1], 20.0, 1e-15);
+    CHECK_NEAR(ax_x[2], 30.0, 1e-15);
+
+    // Even with wrong preferred_axis=0, probes dim 1 and finds non-constant axis!
+    auto ax_x_probe = stem::interp::extract_grid_axis({mesh_x, 6}, 2, 3, 1, 0);
+    CHECK(ax_x_probe.size() == 3);
+    CHECK_NEAR(ax_x_probe[2], 30.0, 1e-15);
+
+    auto ax_y = stem::interp::extract_grid_axis({mesh_y, 6}, 2, 3, 1, -1);
+    CHECK(ax_y.size() == 2);
+    CHECK_NEAR(ax_y[0], 1.0, 1e-15);
+    CHECK_NEAR(ax_y[1], 2.0, 1e-15);
+
+    // 3D ndgrid Z varies along pages (dim 2), shape 2 x 2 x 3
+    keel::f64 mesh_z[12] = {};
+    for (keel::usize p = 0; p < 3; ++p) {
+        for (keel::usize i = 0; i < 4; ++i) {
+            mesh_z[p * 4 + i] = keel::as<keel::f64>((p + 1) * 100);
+        }
+    }
+    auto ax_z = stem::interp::extract_grid_axis({mesh_z, 12}, 2, 2, 3, 2);
+    CHECK(ax_z.size() == 3);
+    CHECK_NEAR(ax_z[0], 100.0, 1e-15);
+    CHECK_NEAR(ax_z[2], 300.0, 1e-15);
+
+    // Undersized grid returns empty
+    CHECK(stem::interp::extract_grid_axis({mesh_x, 3}, 2, 3, 1, 1).empty());
+
+    // 3. interpn_pointwise on 4D tensor: f(x0,x1,x2,x3) = x0 + 2*x1 + 3*x2 + 4*x3
+    const keel::usize shape4[4] = {2, 2, 2, 2};
+    const keel::f64 g0[2] = {0.0, 1.0};
+    const keel::f64 g1[2] = {10.0, 12.0};
+    const keel::f64 g2[2] = {-1.0, 1.0};
+    const keel::f64 g3[2] = {2.0, 6.0};
+    keel::f64 v4[16] = {};
+    for (keel::usize i3 = 0; i3 < 2; ++i3) {
+        for (keel::usize i2 = 0; i2 < 2; ++i2) {
+            for (keel::usize i1 = 0; i1 < 2; ++i1) {
+                for (keel::usize i0 = 0; i0 < 2; ++i0) {
+                    const keel::usize lin = i0 + 2 * i1 + 4 * i2 + 8 * i3;
+                    v4[lin] = g0[i0] + 2.0 * g1[i1] + 3.0 * g2[i2] + 4.0 * g3[i3];
+                }
+            }
+        }
+    }
+    const keel::ArrayRef<keel::f64> grids4[4] = {{g0, 2}, {g1, 2}, {g2, 2}, {g3, 2}};
+    const keel::f64 q0[4] = {0.25, 0.5, -0.1, 0.5};
+    const keel::f64 q1[4] = {11.0, 11.0, 11.0, keel::kNaN};
+    const keel::f64 q2[1] = {0.0}; // scalar broadcast
+    const keel::f64 q3[4] = {3.0, 4.0, 3.0, 3.0};
+    const keel::ArrayRef<keel::f64> queries4[4] = {{q0, 4}, {q1, 4}, {q2, 1}, {q3, 4}};
+    keel::f64 out4[4] = {};
+
+    CHECK(stem::interp::interpn_pointwise({v4, 16}, {shape4, 4}, {grids4, 4}, {queries4, 4},
+                                          stem::interp::InterpNMethod::Linear, {out4, 4})
+              .is_ok());
+    CHECK_NEAR(out4[0], 0.25 + 2.0 * 11.0 + 3.0 * 0.0 + 4.0 * 3.0, 1e-13);
+    CHECK_NEAR(out4[1], 0.5 + 2.0 * 11.0 + 3.0 * 0.0 + 4.0 * 4.0, 1e-13);
+    CHECK(keel::is_nan(out4[2]));
+    CHECK(keel::is_nan(out4[3]));
+
+    CHECK(stem::interp::interpn_pointwise({v4, 16}, {shape4, 4}, {grids4, 4}, {queries4, 4},
+                                          stem::interp::InterpNMethod::Nearest, {out4, 4})
+              .is_ok());
+    // At q[1]: (0.5, 11.0, 0.0, 4.0) -> all midpoints round up to index 1 -> (1, 12, 1, 6)
+    CHECK_NEAR(out4[1], 1.0 + 2.0 * 12.0 + 3.0 * 1.0 + 4.0 * 6.0, 1e-13);
+    CHECK(keel::is_nan(out4[2]));
+
+    // Empty output with valid shapes succeeds
+    const keel::ArrayRef<keel::f64> eq4[4] = {{}, {}, {q2, 1}, {}};
+    CHECK(stem::interp::interpn_pointwise({v4, 16}, {shape4, 4}, {grids4, 4}, {eq4, 4},
+                                          stem::interp::InterpNMethod::Linear, {})
+              .is_ok());
+
+    // Invalid inputs rejected
+    const keel::usize bad_shape[4] = {1, 2, 2, 2};
+    CHECK(!stem::interp::interpn_pointwise({v4, 16}, {bad_shape, 4}, {grids4, 4}, {queries4, 4},
+                                           stem::interp::InterpNMethod::Linear, {out4, 4})
+               .is_ok());
+    CHECK(!stem::interp::interpn_pointwise({v4, 15}, {shape4, 4}, {grids4, 4}, {queries4, 4},
+                                           stem::interp::InterpNMethod::Linear, {out4, 4})
+               .is_ok());
+    const keel::f64 qbad[2] = {0.0, 0.5};
+    const keel::ArrayRef<keel::f64> bad_q4[4] = {{q0, 4}, {qbad, 2}, {q2, 1}, {q3, 4}};
+    CHECK(!stem::interp::interpn_pointwise({v4, 16}, {shape4, 4}, {grids4, 4}, {bad_q4, 4},
+                                           stem::interp::InterpNMethod::Linear, {out4, 4})
+               .is_ok());
+}
+
 void dump_f64_array(const char* name, keel::ArrayRef<keel::f64> v) {
     keel::print("%s:", name);
     for (keel::usize i = 0; i < v.size(); ++i) {
@@ -402,6 +706,8 @@ int main(int argc, char** argv) {
     test_interp1_and_pp();
     test_interp2_and_interp3();
     test_spline_pp_calculus();
+    test_interp1_cols();
+    test_grid_helpers_and_interpn();
 
     if (g_failed != 0) {
         keel::eprintln("test_interp: %d failure(s)", g_failed);

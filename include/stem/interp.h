@@ -1,6 +1,7 @@
 #pragma once
 
 #include "keel/array.h"
+#include "keel/complex.h"
 #include "keel/core.h"
 #include "keel/error.h"
 #include "keel/md_ref.h"
@@ -14,7 +15,9 @@ using keel::Allocator;
 using keel::Array;
 using keel::ArrayRef;
 using keel::as;
+using keel::c64;
 using keel::Error;
+using keel::f32;
 using keel::f64;
 using keel::i32;
 using keel::MatRef;
@@ -70,6 +73,20 @@ struct Interp1Options {
 [[nodiscard]] Error interp1(ArrayRef<f64> x, ArrayRef<f64> y, ArrayRef<f64> xq,
                             const Interp1Options& opts, MutArrayRef<f64> out,
                             Allocator* alloc = nullptr);
+
+/// Multi-column 1D interpolation on strictly increasing knots `x` (length >= 2) and column-major
+/// values `y` of shape `(x.size() x cols)`. Writes `(xq.size() x cols)` into `out`.
+[[nodiscard]] Error interp1_cols(ArrayRef<f64> x, MatRef<f64> y, ArrayRef<f64> xq,
+                                 const Interp1Options& opts, MutMatRef<f64> out,
+                                 Allocator* alloc = nullptr);
+
+[[nodiscard]] Error interp1_cols_f32(ArrayRef<f64> x, MatRef<f32> y, ArrayRef<f64> xq,
+                                     const Interp1Options& opts, MutMatRef<f32> out,
+                                     Allocator* alloc = nullptr);
+
+[[nodiscard]] Error interp1_cols_c64(ArrayRef<f64> x, MatRef<c64> y, ArrayRef<f64> xq,
+                                     const Interp1Options& opts, MutMatRef<c64> out,
+                                     Allocator* alloc = nullptr);
 
 // ============================================================================
 // 3. Piecewise Polynomial Builders & Evaluation (PP-Form)
@@ -141,6 +158,28 @@ enum class Interp3Method : u8 {
                                       ArrayRef<f64> z_grid, ArrayRef<f64> xq, ArrayRef<f64> yq,
                                       ArrayRef<f64> zq, Interp3Method method,
                                       MutArrayRef<f64> out) noexcept;
+
+/// Extracts a 1D coordinate axis vector from a vector or 2D/3D meshgrid/ndgrid array
+/// stored in column-major order with shape `(rows x cols x pages)`.
+[[nodiscard]] Array<f64> extract_grid_axis(ArrayRef<f64> grid, usize rows, usize cols, usize pages,
+                                           i32 preferred_axis, Allocator* alloc = nullptr);
+
+/// Fills `out` with 1-based index coordinates `1.0, 2.0, ..., out.size()`.
+void fill_index_grid_1based(MutArrayRef<f64> out) noexcept;
+
+enum class InterpNMethod : u8 {
+    Linear = 0,
+    Nearest = 1,
+};
+
+/// Arbitrary N-D gridded pointwise interpolation on column-major `v` with extents `v_shape`
+/// (each >= 2), strictly increasing axis grids `grids[d]` of length `v_shape[d]`, and query
+/// coordinates `queries[d]` (each of length `out.size()` or `1` for scalar broadcast).
+[[nodiscard]] Error interpn_pointwise(ArrayRef<f64> v, ArrayRef<usize> v_shape,
+                                      ArrayRef<ArrayRef<f64>> grids,
+                                      ArrayRef<ArrayRef<f64>> queries,
+                                      InterpNMethod method, MutArrayRef<f64> out,
+                                      Allocator* scratch_alloc = nullptr);
 
 // ============================================================================
 // 5. B-Spline Knot Utilities & Piecewise Polynomial Calculus
