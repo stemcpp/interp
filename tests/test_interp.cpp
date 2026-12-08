@@ -575,6 +575,28 @@ void test_grid_helpers_and_interpn() {
     CHECK(!stem::interp::interpn_pointwise({v4, 16}, {shape4, 4}, {grids4, 4}, {bad_q4, 4},
                                            stem::interp::InterpNMethod::Linear, {out4, 4})
                .is_ok());
+
+    // meshgrid_expand_2d and extract_strided_grid_axis
+    const keel::f64 xc[3] = {10.0, 20.0, 30.0};
+    const keel::f64 yr[2] = {1.0, 2.0};
+    keel::f64 xq2[6] = {};
+    keel::f64 yq2[6] = {};
+    CHECK(stem::interp::meshgrid_expand_2d(
+              xc, yr, keel::MutMatRef<keel::f64>(xq2, 2, 3), keel::MutMatRef<keel::f64>(yq2, 2, 3))
+              .is_ok());
+    CHECK_NEAR(xq2[0], 10.0, 1e-14);
+    CHECK_NEAR(xq2[1], 10.0, 1e-14);
+    CHECK_NEAR(xq2[4], 30.0, 1e-14);
+    CHECK_NEAR(yq2[0], 1.0, 1e-14);
+    CHECK_NEAR(yq2[1], 2.0, 1e-14);
+    CHECK_NEAR(yq2[5], 2.0, 1e-14);
+
+    const keel::f64 flat_nd[6] = {100.0, 1.0, 200.0, 2.0, 300.0, 3.0};
+    keel::f64 strided[3] = {};
+    CHECK(stem::interp::extract_strided_grid_axis(flat_nd, 2, strided).is_ok());
+    CHECK_NEAR(strided[0], 100.0, 1e-14);
+    CHECK_NEAR(strided[1], 200.0, 1e-14);
+    CHECK_NEAR(strided[2], 300.0, 1e-14);
 }
 
 void dump_f64_array(const char* name, keel::ArrayRef<keel::f64> v) {

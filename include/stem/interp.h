@@ -167,6 +167,15 @@ enum class Interp3Method : u8 {
 /// Fills `out` with 1-based index coordinates `1.0, 2.0, ..., out.size()`.
 void fill_index_grid_1based(MutArrayRef<f64> out) noexcept;
 
+/// Expands 1D coordinate vectors `x_cols` (length `cols`) and `y_rows` (length `rows`)
+/// into column-major `xq_out` and `yq_out` matrices of shape `(rows x cols)`.
+[[nodiscard]] Error meshgrid_expand_2d(ArrayRef<f64> x_cols, ArrayRef<f64> y_rows,
+                                       MutMatRef<f64> xq_out, MutMatRef<f64> yq_out) noexcept;
+
+/// Extracts `out.size()` elements spaced by `stride` starting at index 0 (`out[k] = src[k * stride]`).
+[[nodiscard]] Error extract_strided_grid_axis(ArrayRef<f64> src, usize stride,
+                                              MutArrayRef<f64> out) noexcept;
+
 enum class InterpNMethod : u8 {
     Linear = 0,
     Nearest = 1,

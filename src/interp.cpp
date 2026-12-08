@@ -1240,6 +1240,38 @@ void fill_index_grid_1based(MutArrayRef<f64> out) noexcept {
     }
 }
 
+Error meshgrid_expand_2d(ArrayRef<f64> x_cols, ArrayRef<f64> y_rows,
+                         MutMatRef<f64> xq_out, MutMatRef<f64> yq_out) noexcept {
+    const usize rows = y_rows.size();
+    const usize cols = x_cols.size();
+    if (xq_out.rows() != rows || xq_out.cols() != cols ||
+        yq_out.rows() != rows || yq_out.cols() != cols) {
+        return ErrorCode::InvalidArgument;
+    }
+    for (usize c = 0; c < cols; ++c) {
+        const f64 xv = x_cols[c];
+        for (usize r = 0; r < rows; ++r) {
+            xq_out(r, c) = xv;
+            yq_out(r, c) = y_rows[r];
+        }
+    }
+    return Error::ok();
+}
+
+Error extract_strided_grid_axis(ArrayRef<f64> src, usize stride,
+                                MutArrayRef<f64> out) noexcept {
+    const usize n = out.size();
+    if (n == 0) return Error::ok();
+    if (stride == 0 || (n - 1) > (Limits<usize>::kMax / stride) ||
+        (n - 1) * stride >= src.size()) {
+        return ErrorCode::InvalidArgument;
+    }
+    for (usize k = 0; k < n; ++k) {
+        out[k] = src[k * stride];
+    }
+    return Error::ok();
+}
+
 Error interpn_pointwise(ArrayRef<f64> v, ArrayRef<usize> v_shape, ArrayRef<ArrayRef<f64>> grids,
                         ArrayRef<ArrayRef<f64>> queries, InterpNMethod method,
                         MutArrayRef<f64> out, Allocator* scratch_alloc) {
