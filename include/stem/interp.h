@@ -195,6 +195,27 @@ void fill_index_grid_1based(MutArrayRef<f64> out) noexcept;
 [[nodiscard]] Error extract_strided_grid_axis(ArrayRef<f64> src, usize stride,
                                               MutArrayRef<f64> out) noexcept;
 
+/// Given D 1D vectors `axis_vecs[0..D-1]`, builds D flattened column-major ndgrid coordinate
+/// arrays of length `prod(axis_vecs[d].size())`.
+[[nodiscard]] Error expand_ndgrid_queries(ArrayRef<ArrayRef<f64>> axis_vecs,
+                                          Array<Array<f64>>& expanded_out,
+                                          Allocator* alloc = nullptr);
+
+/// Expands 1D coordinate vectors `x_vec` (length `nx`), `y_vec` (length `ny`), `z_vec`
+/// (length `nz`) into flattened 3D column-major meshgrid arrays of length `ny * nx * nz`.
+[[nodiscard]] Error expand_meshgrid_3d(ArrayRef<f64> x_vec, ArrayRef<f64> y_vec, ArrayRef<f64> z_vec,
+                                       MutArrayRef<f64> xq_out, MutArrayRef<f64> yq_out,
+                                       MutArrayRef<f64> zq_out) noexcept;
+
+/// Constructs `(len - 1) * (1 << k_refine) + 1` refined 1-based grid values `1.0 + i / (1 << k_refine)`.
+[[nodiscard]] Error build_refined_grid_1based(usize len, i32 k_refine, Array<f64>& out,
+                                              Allocator* alloc = nullptr);
+
+/// Applies out-of-range constant extrapolation (`extrap_val`) and NaN propagation to 2D
+/// interpolation output `out` (either grid-expanded `(yq.size() x xq.size())` or pointwise).
+void apply_extrap_2d(ArrayRef<f64> x_grid, ArrayRef<f64> y_grid, ArrayRef<f64> xq, ArrayRef<f64> yq,
+                     bool is_grid, f64 extrap_val, MutArrayRef<f64> out) noexcept;
+
 enum class InterpNMethod : u8 {
     Linear = 0,
     Nearest = 1,

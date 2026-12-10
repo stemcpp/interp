@@ -788,6 +788,93 @@ void test_wave3b2_interp() {
     CHECK(keel::is_nan(o_mak[2]));
 }
 
+void test_wave3_1_interp_helpers() {
+    // 1. expand_ndgrid_queries (3D: 2 x 3 x 2)
+    const keel::f64 ax0[2] = {1.0, 2.0};
+    const keel::f64 ax1[3] = {10.0, 20.0, 30.0};
+    const keel::f64 ax2[2] = {100.0, 200.0};
+    const keel::ArrayRef<keel::f64> axes[3] = {{ax0, 2}, {ax1, 3}, {ax2, 2}};
+    keel::Array<keel::Array<keel::f64>> expanded;
+    CHECK(stem::interp::expand_ndgrid_queries({axes, 3}, expanded).is_ok());
+    CHECK(expanded.size() == 3);
+    CHECK(expanded[0].size() == 12 && expanded[1].size() == 12 && expanded[2].size() == 12);
+    for (keel::usize k = 0; k < 2; ++k) {
+        for (keel::usize j = 0; j < 3; ++j) {
+            for (keel::usize i = 0; i < 2; ++i) {
+                const keel::usize idx = (k * 3 + j) * 2 + i;
+                CHECK_NEAR(expanded[0][idx], ax0[i], 1e-15);
+                CHECK_NEAR(expanded[1][idx], ax1[j], 1e-15);
+                CHECK_NEAR(expanded[2][idx], ax2[k], 1e-15);
+            }
+        }
+    }
+
+    // Empty axis produces empty expanded arrays without error or div-by-zero
+    const keel::ArrayRef<keel::f64> empty_axes[2] = {keel::ArrayRef<keel::f64>{}, {ax1, 3}};
+    CHECK(stem::interp::expand_ndgrid_queries({empty_axes, 2}, expanded).is_ok());
+    CHECK(expanded.size() == 2 && expanded[0].empty() && expanded[1].empty());
+
+    // Zero dims produces empty outer array
+    CHECK(stem::interp::expand_ndgrid_queries(keel::ArrayRef<keel::ArrayRef<keel::f64>>{}, expanded)
+              .is_ok());
+    CHECK(expanded.empty());
+
+    // 2. expand_meshgrid_3d (y=2, x=3, z=2)
+    const keel::f64 mx[3] = {10.0, 20.0, 30.0};
+    const keel::f64 my[2] = {1.0, 2.0};
+    const keel::f64 mz[2] = {100.0, 200.0};
+    keel::f64 mxq[12] = {};
+    keel::f64 myq[12] = {};
+    keel::f64 mzq[12] = {};
+    CHECK(stem::interp::expand_meshgrid_3d(mx, my, mz, mxq, myq, mzq).is_ok());
+    for (keel::usize p = 0; p < 2; ++p) {
+        for (keel::usize c = 0; c < 3; ++c) {
+            for (keel::usize r = 0; r < 2; ++r) {
+                const keel::usize idx = (p * 3 + c) * 2 + r;
+                CHECK_NEAR(mxq[idx], mx[c], 1e-15);
+                CHECK_NEAR(myq[idx], my[r], 1e-15);
+                CHECK_NEAR(mzq[idx], mz[p], 1e-15);
+            }
+        }
+    }
+    CHECK(!stem::interp::expand_meshgrid_3d(mx, my, mz, {mxq, 11}, myq, mzq).is_ok());
+
+    // 3. build_refined_grid_1based
+    keel::Array<keel::f64> ref_grid;
+    CHECK(stem::interp::build_refined_grid_1based(3, 2, ref_grid).is_ok());
+    CHECK(ref_grid.size() == 9);
+    for (keel::usize i = 0; i < 9; ++i) {
+        CHECK_NEAR(ref_grid[i], 1.0 + 0.25 * keel::as<keel::f64>(i), 1e-15);
+    }
+    CHECK(stem::interp::build_refined_grid_1based(1, 3, ref_grid).is_ok());
+    CHECK(ref_grid.size() == 1 && ref_grid[0] == 1.0);
+    CHECK(!stem::interp::build_refined_grid_1based(0, 1, ref_grid).is_ok());
+    CHECK(!stem::interp::build_refined_grid_1based(3, -1, ref_grid).is_ok());
+
+    // 4. apply_extrap_2d (grid mode & pointwise mode + NaN propagation)
+    const keel::f64 xg[2] = {0.0, 2.0};
+    const keel::f64 yg[2] = {0.0, 3.0};
+    const keel::f64 xq_g[3] = {-1.0, 1.0, keel::kNaN};
+    const keel::f64 yq_g[2] = {1.5, 4.0};
+    keel::f64 out_g[6] = {1.0, 2.0, 3.0, 4.0, 5.0, 6.0};
+    stem::interp::apply_extrap_2d(xg, yg, xq_g, yq_g, true, -99.0, out_g);
+    CHECK_NEAR(out_g[0], -99.0, 1e-15);
+    CHECK_NEAR(out_g[1], -99.0, 1e-15);
+    CHECK_NEAR(out_g[2], 3.0, 1e-15);
+    CHECK_NEAR(out_g[3], -99.0, 1e-15);
+    CHECK(keel::is_nan(out_g[4]));
+    CHECK(keel::is_nan(out_g[5]));
+
+    const keel::f64 xq_p[4] = {-0.5, 1.0, 1.0, keel::kNaN};
+    const keel::f64 yq_p[1] = {1.5};
+    keel::f64 out_p[4] = {10.0, 20.0, 30.0, 40.0};
+    stem::interp::apply_extrap_2d(xg, yg, xq_p, yq_p, false, -7.0, out_p);
+    CHECK_NEAR(out_p[0], -7.0, 1e-15);
+    CHECK_NEAR(out_p[1], 20.0, 1e-15);
+    CHECK_NEAR(out_p[2], 30.0, 1e-15);
+    CHECK(keel::is_nan(out_p[3]));
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -801,6 +888,7 @@ int main(int argc, char** argv) {
     test_interp1_cols();
     test_grid_helpers_and_interpn();
     test_wave3b2_interp();
+    test_wave3_1_interp_helpers();
 
     if (g_failed != 0) {
         keel::eprintln("test_interp: %d failure(s)", g_failed);

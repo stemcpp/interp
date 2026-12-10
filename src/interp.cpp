@@ -1403,6 +1403,154 @@ Error extract_strided_grid_axis(ArrayRef<f64> src, usize stride,
     return Error::ok();
 }
 
+Error expand_ndgrid_queries(ArrayRef<ArrayRef<f64>> axis_vecs, Array<Array<f64>>& expanded_out,
+                            Allocator* alloc) {
+    const usize ndim = axis_vecs.size();
+    if (alloc != nullptr && alloc != expanded_out.allocator()) {
+        expanded_out = Array<Array<f64>>(alloc);
+    } else {
+        expanded_out.clear();
+    }
+    if (ndim == 0) {
+        return Error::ok();
+    }
+    usize total = 1;
+    for (usize d = 0; d < ndim; ++d) {
+        if (!keel::detail::checked_mul_usize(total, axis_vecs[d].size(), total)) {
+            return ErrorCode::InvalidArgument;
+        }
+    }
+    Allocator* dst_alloc = alloc ? alloc : expanded_out.allocator();
+    expanded_out.reserve(ndim);
+    usize inner = 1;
+    for (usize d = 0; d < ndim; ++d) {
+        const ArrayRef<f64> qv = axis_vecs[d];
+        const usize len = qv.size();
+        Array<f64> expanded(total, dst_alloc);
+        if (total > 0) {
+            const usize outer = total / (inner * len);
+            for (usize o = 0; o < outer; ++o) {
+                for (usize i = 0; i < len; ++i) {
+                    const f64 val = qv[i];
+                    const usize base = (o * len + i) * inner;
+                    for (usize in = 0; in < inner; ++in) {
+                        expanded[base + in] = val;
+                    }
+                }
+            }
+            inner *= len;
+        }
+        expanded_out.push_back(keel::move(expanded));
+    }
+    return Error::ok();
+}
+
+Error expand_meshgrid_3d(ArrayRef<f64> x_vec, ArrayRef<f64> y_vec, ArrayRef<f64> z_vec,
+                         MutArrayRef<f64> xq_out, MutArrayRef<f64> yq_out,
+                         MutArrayRef<f64> zq_out) noexcept {
+    const usize ny = y_vec.size();
+    const usize nx = x_vec.size();
+    const usize nz = z_vec.size();
+    usize ny_nx = 0;
+    usize total = 0;
+    if (!keel::detail::checked_mul_usize(ny, nx, ny_nx) ||
+        !keel::detail::checked_mul_usize(ny_nx, nz, total)) {
+        return ErrorCode::InvalidArgument;
+    }
+    if (xq_out.size() < total || yq_out.size() < total || zq_out.size() < total) {
+        return ErrorCode::InvalidArgument;
+    }
+    if (total == 0) {
+        return Error::ok();
+    }
+    for (usize p = 0; p < nz; ++p) {
+        const f64 zv = z_vec[p];
+        const usize page_off = p * ny_nx;
+        for (usize c = 0; c < nx; ++c) {
+            const f64 xv = x_vec[c];
+            const usize col_off = page_off + c * ny;
+            for (usize r = 0; r < ny; ++r) {
+                const usize idx = col_off + r;
+                xq_out[idx] = xv;
+                yq_out[idx] = y_vec[r];
+                zq_out[idx] = zv;
+            }
+        }
+    }
+    return Error::ok();
+}
+
+Error build_refined_grid_1based(usize len, i32 k_refine, Array<f64>& out, Allocator* alloc) {
+    if (len == 0 || k_refine < 0 || as<usize>(k_refine) >= sizeof(usize) * 8) {
+        return ErrorCode::InvalidArgument;
+    }
+    const usize step = usize{1} << as<usize>(k_refine);
+    usize scaled = 0;
+    if (!keel::detail::checked_mul_usize(len - 1, step, scaled) ||
+        scaled > Limits<usize>::kMax - 1) {
+        return ErrorCode::InvalidArgument;
+    }
+    const usize n = scaled + 1;
+    if (alloc != nullptr && alloc != out.allocator()) {
+        out = Array<f64>(n, alloc);
+    } else {
+        out.resize(n);
+    }
+    const f64 inv = 1.0 / as<f64>(step);
+    for (usize i = 0; i < n; ++i) {
+        out[i] = 1.0 + as<f64>(i) * inv;
+    }
+    return Error::ok();
+}
+
+void apply_extrap_2d(ArrayRef<f64> x_grid, ArrayRef<f64> y_grid, ArrayRef<f64> xq,
+                     ArrayRef<f64> yq, bool is_grid, f64 extrap_val,
+                     MutArrayRef<f64> out) noexcept {
+    if (x_grid.empty() || y_grid.empty() || out.empty()) return;
+    const f64 x_lo = x_grid.front();
+    const f64 x_hi = x_grid.back();
+    const f64 y_lo = y_grid.front();
+    const f64 y_hi = y_grid.back();
+    if (is_grid) {
+        const usize ny = yq.size();
+        const usize nx = xq.size();
+        usize total = 0;
+        if (ny == 0 || nx == 0 || !keel::detail::checked_mul_usize(ny, nx, total) ||
+            out.size() < total) {
+            return;
+        }
+        for (usize c = 0; c < nx; ++c) {
+            const f64 xv = xq[c];
+            const bool x_nan = is_nan(xv);
+            const bool x_oob = !x_nan && (xv < x_lo || xv > x_hi);
+            for (usize r = 0; r < ny; ++r) {
+                const f64 yv = yq[r];
+                const usize idx = c * ny + r;
+                if (x_nan || is_nan(yv)) {
+                    out[idx] = kNaN;
+                } else if (x_oob || yv < y_lo || yv > y_hi) {
+                    out[idx] = extrap_val;
+                }
+            }
+        }
+        return;
+    }
+    const usize n = out.size();
+    if (xq.empty() || yq.empty() || (xq.size() != 1 && xq.size() < n) ||
+        (yq.size() != 1 && yq.size() < n)) {
+        return;
+    }
+    for (usize i = 0; i < n; ++i) {
+        const f64 xv = xq[xq.size() == 1 ? usize{0} : i];
+        const f64 yv = yq[yq.size() == 1 ? usize{0} : i];
+        if (is_nan(xv) || is_nan(yv)) {
+            out[i] = kNaN;
+        } else if (xv < x_lo || xv > x_hi || yv < y_lo || yv > y_hi) {
+            out[i] = extrap_val;
+        }
+    }
+}
+
 Error interpn_pointwise(ArrayRef<f64> v, ArrayRef<usize> v_shape, ArrayRef<ArrayRef<f64>> grids,
                         ArrayRef<ArrayRef<f64>> queries, InterpNMethod method,
                         MutArrayRef<f64> out, Allocator* scratch_alloc) {
