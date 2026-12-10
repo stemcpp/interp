@@ -718,6 +718,76 @@ void dump_reference() {
     dump_f64_array("pp_integ", out4);
 }
 
+void test_wave3b2_interp() {
+    using stem::interp::Interp1Method;
+    using stem::interp::InterpNMethod;
+
+    // Clamped spline reproduces arbitrary cubic p(x) = x^3 - 2x^2 + 3x - 1 exactly.
+    auto p = [](keel::f64 x) noexcept { return ((x - 2.0) * x + 3.0) * x - 1.0; };
+    auto dp = [](keel::f64 x) noexcept { return (3.0 * x - 4.0) * x + 3.0; };
+    const keel::f64 xc[4] = {0.0, 0.7, 1.9, 3.0};
+    const keel::f64 yc[4] = {p(xc[0]), p(xc[1]), p(xc[2]), p(xc[3])};
+    keel::f64 clamped_c[3 * 4] = {};
+    CHECK(stem::interp::spline_clamped_pp_coefs(
+              xc, yc, dp(xc[0]), dp(xc[3]), keel::MutMatRef<keel::f64>(clamped_c, 3, 4))
+              .is_ok());
+    const keel::f64 xqc[4] = {0.25, 1.1, 2.4, 2.9};
+    keel::f64 yqc[4] = {};
+    CHECK(stem::interp::ppval(xc, keel::MatRef<keel::f64>(clamped_c, 3, 4), xqc, yqc).is_ok());
+    for (keel::usize i = 0; i < 4; ++i) {
+        CHECK_NEAR(yqc[i], p(xqc[i]), 1e-13);
+    }
+
+    // interp1_pp multi-column check (dim = 2).
+    const keel::f64 xm[4] = {0.0, 1.0, 2.0, 3.0};
+    keel::f64 ym[8] = {};
+    for (keel::usize i = 0; i < 4; ++i) {
+        ym[i] = xm[i];
+        ym[4 + i] = xm[i] * xm[i];
+    }
+    for (Interp1Method m : {Interp1Method::Linear, Interp1Method::Pchip,
+                           Interp1Method::Makima, Interp1Method::Spline}) {
+        auto pp = stem::interp::interp1_pp(xm, keel::MatRef<keel::f64>(ym, 4, 2), m);
+        CHECK(pp.is_ok() && pp->dim == 2 && pp->pieces == 3);
+        keel::f64 eval_m[4] = {};
+        const keel::f64 xqm[2] = {0.5, 2.5};
+        CHECK(stem::interp::ppval_nd(
+                  xm, keel::MatRef<keel::f64>(pp->coefs.as_ref(), pp->dim * pp->pieces, pp->order),
+                  pp->dim, xqm, keel::MutMatRef<keel::f64>(eval_m, 2, 2))
+                  .is_ok());
+        CHECK_NEAR(eval_m[0], 0.5, 1e-12);
+        CHECK_NEAR(eval_m[2], 2.5, 1e-12);
+    }
+
+    // Chunked 3D interpn_pointwise with Spline/Cubic/Makima/Pchip & extrap control.
+    const keel::f64 g[4] = {0.0, 1.0, 2.0, 3.0};
+    keel::f64 v3[64] = {};
+    for (keel::usize k = 0; k < 4; ++k) {
+        for (keel::usize j = 0; j < 4; ++j) {
+            for (keel::usize i = 0; i < 4; ++i) {
+                v3[k * 16 + j * 4 + i] = 1.0 + 2.0 * g[i] - g[j] + 0.5 * g[k];
+            }
+        }
+    }
+    const keel::usize shape3[3] = {4, 4, 4};
+    const keel::ArrayRef<keel::f64> grids3[3] = {g, g, g};
+    const keel::f64 q0[3] = {0.5, 2.2, -1.0};
+    const keel::f64 q1[3] = {1.5, 0.8, 1.0};
+    const keel::f64 q2[3] = {2.5, 1.2, 1.0};
+    const keel::ArrayRef<keel::f64> qs3[3] = {q0, q1, q2};
+    for (InterpNMethod m : {InterpNMethod::Spline, InterpNMethod::Cubic,
+                           InterpNMethod::Makima, InterpNMethod::Pchip}) {
+        keel::f64 o[3] = {};
+        CHECK(stem::interp::interpn_pointwise(v3, shape3, grids3, qs3, m, true, -42.0, o).is_ok());
+        CHECK_NEAR(o[0], 1.0 + 2.0 * 0.5 - 1.5 + 0.5 * 2.5, 1e-12);
+        CHECK_NEAR(o[1], 1.0 + 2.0 * 2.2 - 0.8 + 0.5 * 1.2, 1e-12);
+        CHECK_NEAR(o[2], -42.0, 1e-14);
+    }
+    keel::f64 o_mak[3] = {};
+    CHECK(stem::interp::interpn_pointwise(v3, shape3, grids3, qs3, InterpNMethod::Makima, false, 0.0, o_mak).is_ok());
+    CHECK(keel::is_nan(o_mak[2]));
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -730,6 +800,7 @@ int main(int argc, char** argv) {
     test_spline_pp_calculus();
     test_interp1_cols();
     test_grid_helpers_and_interpn();
+    test_wave3b2_interp();
 
     if (g_failed != 0) {
         keel::eprintln("test_interp: %d failure(s)", g_failed);

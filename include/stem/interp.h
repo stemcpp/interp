@@ -97,6 +97,25 @@ struct Interp1Options {
 [[nodiscard]] Error spline_pp_coefs(ArrayRef<f64> x, ArrayRef<f64> y, MutMatRef<f64> coefs,
                                     Allocator* alloc = nullptr);
 
+/// Builds clamped cubic spline coefficients with specified endpoint first derivatives `slope_left`, `slope_right`.
+[[nodiscard]] Error spline_clamped_pp_coefs(ArrayRef<f64> x, ArrayRef<f64> y, f64 slope_left,
+                                            f64 slope_right, MutMatRef<f64> coefs,
+                                            Allocator* alloc = nullptr);
+
+struct Interp1PpResult {
+    Array<f64> coefs;
+    usize pieces = 0;
+    usize order = 0;
+    usize dim = 0;
+
+    Interp1PpResult() noexcept = default;
+    explicit Interp1PpResult(Allocator* alloc) noexcept : coefs(alloc) {}
+};
+
+/// Builds a piecewise-polynomial representation (`(dim * pieces) x order`) for `interp1(..., method, 'pp')`.
+[[nodiscard]] Result<Interp1PpResult> interp1_pp(ArrayRef<f64> x, MatRef<f64> y, Interp1Method method,
+                                                 Allocator* alloc = nullptr);
+
 /// Builds shape-preserving PCHIP cubic coefficients in column-major `coefs` of shape `(pieces x 4)`.
 [[nodiscard]] Error pchip_pp_coefs(ArrayRef<f64> x, ArrayRef<f64> y, MutMatRef<f64> coefs,
                                    Allocator* alloc = nullptr);
@@ -179,6 +198,10 @@ void fill_index_grid_1based(MutArrayRef<f64> out) noexcept;
 enum class InterpNMethod : u8 {
     Linear = 0,
     Nearest = 1,
+    Spline = 2,
+    Cubic = 3,
+    Makima = 4,
+    Pchip = 5,
 };
 
 /// Arbitrary N-D gridded pointwise interpolation on column-major `v` with extents `v_shape`
@@ -188,6 +211,14 @@ enum class InterpNMethod : u8 {
                                       ArrayRef<ArrayRef<f64>> grids,
                                       ArrayRef<ArrayRef<f64>> queries,
                                       InterpNMethod method, MutArrayRef<f64> out,
+                                      Allocator* scratch_alloc = nullptr);
+
+/// N-D gridded pointwise interpolation with explicit out-of-bounds fill control (`has_extrap_val`, `extrap_val`).
+[[nodiscard]] Error interpn_pointwise(ArrayRef<f64> v, ArrayRef<usize> v_shape,
+                                      ArrayRef<ArrayRef<f64>> grids,
+                                      ArrayRef<ArrayRef<f64>> queries,
+                                      InterpNMethod method, bool has_extrap_val,
+                                      f64 extrap_val, MutArrayRef<f64> out,
                                       Allocator* scratch_alloc = nullptr);
 
 // ============================================================================

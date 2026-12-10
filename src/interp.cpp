@@ -870,6 +870,137 @@ Error spline_pp_coefs(ArrayRef<f64> x, ArrayRef<f64> y, MutMatRef<f64> coefs,
     return Error::ok();
 }
 
+Error spline_clamped_pp_coefs(ArrayRef<f64> x, ArrayRef<f64> y, f64 slope_left, f64 slope_right,
+                              MutMatRef<f64> coefs, Allocator* scratch_alloc) {
+    const usize n = x.size();
+    if (n < 2 || y.size() != n || !is_strictly_increasing(x) ||
+        !is_finite(slope_left) || !is_finite(slope_right)) {
+        return ErrorCode::InvalidArgument;
+    }
+    const usize nm1 = n - 1;
+    if (coefs.rows() != nm1 || coefs.cols() != 4) return ErrorCode::InvalidArgument;
+
+    ArenaTemp scratch = get_scratch(scratch_alloc);
+    Allocator* salloc = scratch.allocator();
+    Array<f64> h(nm1, salloc);
+    for (usize i = 0; i < nm1; ++i) h[i] = x[i + 1] - x[i];
+
+    Array<f64> diag(n, salloc);
+    Array<f64> upper(n, 0.0, salloc);
+    Array<f64> lower(n, 0.0, salloc);
+    Array<f64> rhs(n, salloc);
+
+    diag[0] = 2.0 * h[0];
+    upper[0] = h[0];
+    rhs[0] = 6.0 * ((y[1] - y[0]) / h[0] - slope_left);
+
+    for (usize i = 1; i < nm1; ++i) {
+        lower[i] = h[i - 1];
+        diag[i] = 2.0 * (h[i - 1] + h[i]);
+        upper[i] = h[i];
+        rhs[i] = 6.0 * ((y[i + 1] - y[i]) / h[i] - (y[i] - y[i - 1]) / h[i - 1]);
+    }
+
+    lower[n - 1] = h[n - 2];
+    diag[n - 1] = 2.0 * h[n - 2];
+    rhs[n - 1] = 6.0 * (slope_right - (y[n - 1] - y[n - 2]) / h[n - 2]);
+
+    for (usize i = 1; i < n; ++i) {
+        const f64 w = lower[i] / diag[i - 1];
+        diag[i] -= w * upper[i - 1];
+        rhs[i] -= w * rhs[i - 1];
+    }
+
+    Array<f64> sigma(n, salloc);
+    sigma[n - 1] = rhs[n - 1] / diag[n - 1];
+    for (usize i = n - 1; i-- > 0;) {
+        sigma[i] = (rhs[i] - upper[i] * sigma[i + 1]) / diag[i];
+    }
+
+    for (usize i = 0; i < nm1; ++i) {
+        const f64 hi = h[i];
+        coefs(i, 0) = (sigma[i + 1] - sigma[i]) / (6.0 * hi);
+        coefs(i, 1) = 0.5 * sigma[i];
+        coefs(i, 2) = (y[i + 1] - y[i]) / hi - hi * (2.0 * sigma[i] + sigma[i + 1]) / 6.0;
+        coefs(i, 3) = y[i];
+    }
+    return Error::ok();
+}
+
+Result<Interp1PpResult> interp1_pp(ArrayRef<f64> x, MatRef<f64> y, Interp1Method method,
+                                   Allocator* alloc) {
+    const usize n = x.size();
+    const usize dim = y.cols();
+    if (n < 2 || dim == 0 || y.rows() != n || !is_strictly_increasing(x)) {
+        return ErrorCode::InvalidArgument;
+    }
+    const usize pieces = n - 1;
+    usize order = 4;
+    if (method == Interp1Method::Linear) order = 2;
+    else if (method == Interp1Method::Previous || method == Interp1Method::Next) order = 1;
+    else if (method == Interp1Method::Nearest) return ErrorCode::InvalidArgument;
+
+    Interp1PpResult res(alloc);
+    res.pieces = pieces;
+    res.order = order;
+    res.dim = dim;
+    res.coefs.resize(dim * pieces * order);
+    MutMatRef<f64> dst(res.coefs.as_mut_ref(), dim * pieces, order);
+
+    ArenaTemp scratch = get_scratch(alloc);
+    Allocator* sa = scratch.allocator();
+    Array<f64> col_coefs(pieces * order, sa);
+    MutMatRef<f64> col_mat(col_coefs.as_mut_ref(), pieces, order);
+
+    for (usize d = 0; d < dim; ++d) {
+        const ArrayRef<f64> yc = y.col(d);
+        if (method == Interp1Method::Spline) {
+            KEEL_TRY(spline_pp_coefs(x, yc, col_mat, sa));
+        } else if (method == Interp1Method::Pchip) {
+            KEEL_TRY(pchip_pp_coefs(x, yc, col_mat, sa));
+        } else if (method == Interp1Method::Makima) {
+            KEEL_TRY(makima_pp_coefs(x, yc, col_mat, sa));
+        } else if (method == Interp1Method::Cubic) {
+            if (n < 3 || !is_uniform_grid(x)) {
+                KEEL_TRY(spline_pp_coefs(x, yc, col_mat, sa));
+            } else {
+                const f64 step = x[1] - x[0];
+                const f64 step2 = step * step;
+                const f64 step3 = step2 * step;
+                Array<f64> ypad(n + 2, sa);
+                for (usize j = 0; j < n; ++j) ypad[j + 1] = yc[j];
+                ypad[0] = 3.0 * yc[0] - 3.0 * yc[1] + yc[2];
+                ypad[n + 1] = 3.0 * yc[n - 1] - 3.0 * yc[n - 2] + yc[n - 3];
+                for (usize i = 0; i < pieces; ++i) {
+                    const f64 ym = ypad[i];
+                    const f64 y0 = ypad[i + 1];
+                    const f64 y1 = ypad[i + 2];
+                    const f64 y2 = ypad[i + 3];
+                    col_mat(i, 0) = (-0.5 * ym + 1.5 * y0 - 1.5 * y1 + 0.5 * y2) / step3;
+                    col_mat(i, 1) = (1.0 * ym - 2.5 * y0 + 2.0 * y1 - 0.5 * y2) / step2;
+                    col_mat(i, 2) = (-0.5 * ym + 0.5 * y1) / step;
+                    col_mat(i, 3) = y0;
+                }
+            }
+        } else if (method == Interp1Method::Linear) {
+            for (usize i = 0; i < pieces; ++i) {
+                col_mat(i, 0) = (yc[i + 1] - yc[i]) / (x[i + 1] - x[i]);
+                col_mat(i, 1) = yc[i];
+            }
+        } else if (method == Interp1Method::Previous) {
+            for (usize i = 0; i < pieces; ++i) col_mat(i, 0) = yc[i];
+        } else {
+            for (usize i = 0; i < pieces; ++i) col_mat(i, 0) = yc[i + 1];
+        }
+
+        for (usize i = 0; i < pieces; ++i) {
+            const usize row = d + i * dim;
+            for (usize k = 0; k < order; ++k) dst(row, k) = col_mat(i, k);
+        }
+    }
+    return res;
+}
+
 Error pchip_pp_coefs(ArrayRef<f64> x, ArrayRef<f64> y, MutMatRef<f64> coefs,
                      Allocator* scratch_alloc) {
     const usize n = x.size();
@@ -1275,6 +1406,13 @@ Error extract_strided_grid_axis(ArrayRef<f64> src, usize stride,
 Error interpn_pointwise(ArrayRef<f64> v, ArrayRef<usize> v_shape, ArrayRef<ArrayRef<f64>> grids,
                         ArrayRef<ArrayRef<f64>> queries, InterpNMethod method,
                         MutArrayRef<f64> out, Allocator* scratch_alloc) {
+    return interpn_pointwise(v, v_shape, grids, queries, method, false, kNaN, out, scratch_alloc);
+}
+
+Error interpn_pointwise(ArrayRef<f64> v, ArrayRef<usize> v_shape, ArrayRef<ArrayRef<f64>> grids,
+                        ArrayRef<ArrayRef<f64>> queries, InterpNMethod method,
+                        bool has_extrap_val, f64 extrap_val, MutArrayRef<f64> out,
+                        Allocator* scratch_alloc) {
     const usize ndim = v_shape.size();
     if (ndim == 0 || ndim >= sizeof(usize) * 8 || grids.size() != ndim ||
         queries.size() != ndim) {
@@ -1289,6 +1427,9 @@ Error interpn_pointwise(ArrayRef<f64> v, ArrayRef<usize> v_shape, ArrayRef<Array
     for (usize d = 0; d < ndim; ++d) {
         const usize sd = v_shape[d];
         if (sd < 2 || grids[d].size() != sd || !is_strictly_increasing(grids[d])) {
+            return ErrorCode::InvalidArgument;
+        }
+        if (method == InterpNMethod::Cubic && (sd < 3 || !is_uniform_grid(grids[d]))) {
             return ErrorCode::InvalidArgument;
         }
         v_strides[d] = stride_acc;
@@ -1311,17 +1452,126 @@ Error interpn_pointwise(ArrayRef<f64> v, ArrayRef<usize> v_shape, ArrayRef<Array
         return Error::ok();
     }
 
+    const bool is_higher_order = (method != InterpNMethod::Linear && method != InterpNMethod::Nearest);
+    if (is_higher_order) {
+        Interp1Method m1d = Interp1Method::Spline;
+        if (method == InterpNMethod::Cubic) m1d = Interp1Method::Cubic;
+        else if (method == InterpNMethod::Makima) m1d = Interp1Method::Makima;
+        else if (method == InterpNMethod::Pchip) m1d = Interp1Method::Pchip;
+        const Interp1Options opts1d{m1d, ExtrapMode::Method, 0.0};
+
+        Array<usize> valid_q(sa);
+        valid_q.reserve(n_query);
+        for (usize q = 0; q < n_query; ++q) {
+            bool any_nan = false;
+            bool out_of_bounds = false;
+            for (usize d = 0; d < ndim; ++d) {
+                const ArrayRef<f64> xq_ref = queries[d];
+                const f64 xq = xq_ref[xq_ref.size() == 1 ? usize{0} : q];
+                const ArrayRef<f64> g = grids[d];
+                if (is_nan(xq)) {
+                    any_nan = true;
+                    break;
+                }
+                if (xq < g[0] || xq > g[g.size() - 1]) {
+                    out_of_bounds = true;
+                }
+            }
+            if (any_nan) {
+                out[q] = kNaN;
+            } else if (out_of_bounds && (has_extrap_val || method != InterpNMethod::Spline)) {
+                out[q] = has_extrap_val ? extrap_val : kNaN;
+            } else {
+                valid_q.push_back(q);
+            }
+        }
+        if (valid_q.empty()) {
+            return Error::ok();
+        }
+
+        const usize n_valid = valid_q.size();
+        const ArrayRef<f64> xq0_ref = queries[0];
+        if (ndim == 1) {
+            Array<f64> q0(n_valid, sa);
+            Array<f64> y_out(n_valid, sa);
+            for (usize i = 0; i < n_valid; ++i) {
+                const usize q = valid_q[i];
+                q0[i] = xq0_ref[xq0_ref.size() == 1 ? usize{0} : q];
+            }
+            const Error err = interp1(grids[0], v, q0.as_ref(), opts1d, y_out.as_mut_ref(), sa);
+            if (err.is_err()) return err;
+            for (usize i = 0; i < n_valid; ++i) {
+                out[valid_q[i]] = y_out[i];
+            }
+            return Error::ok();
+        }
+
+        const usize sd0 = v_shape[0];
+        const usize cols0 = stride_acc / sd0;
+        const MatRef<f64> v_mat({v.data(), stride_acc}, sd0, cols0);
+        constexpr usize kMaxChunkElems = usize{4} * usize{1024} * usize{1024};
+        const usize chunk_cap =
+            keel::min(n_valid, keel::max(usize{1}, kMaxChunkElems / keel::max(usize{1}, cols0)));
+
+        Array<f64> q0_buf(chunk_cap, sa);
+        Array<f64> after0_buf(chunk_cap * cols0, sa);
+        Array<f64> work_a(cols0, sa);
+        Array<f64> work_b(cols0, sa);
+
+        for (usize base = 0; base < n_valid; base += chunk_cap) {
+            const usize cnt = keel::min(chunk_cap, n_valid - base);
+            for (usize i = 0; i < cnt; ++i) {
+                const usize q = valid_q[base + i];
+                q0_buf[i] = xq0_ref[xq0_ref.size() == 1 ? usize{0} : q];
+            }
+            const Error err0 = interp1_cols(
+                grids[0], v_mat, ArrayRef<f64>(q0_buf.data(), cnt), opts1d,
+                MutMatRef<f64>({after0_buf.data(), cnt * cols0}, cnt, cols0), sa);
+            if (err0.is_err()) return err0;
+
+            for (usize i = 0; i < cnt; ++i) {
+                const usize q = valid_q[base + i];
+                for (usize c = 0; c < cols0; ++c) {
+                    work_a[c] = after0_buf[c * cnt + i];
+                }
+                usize rem_size = cols0;
+                for (usize d = 1; d < ndim; ++d) {
+                    const usize sd = v_shape[d];
+                    const usize cols = rem_size / sd;
+                    const ArrayRef<f64> xq_ref = queries[d];
+                    const f64 qval = xq_ref[xq_ref.size() == 1 ? usize{0} : q];
+                    const Error err = interp1_cols(
+                        grids[d], MatRef<f64>({work_a.data(), rem_size}, sd, cols),
+                        ArrayRef<f64>(&qval, 1), opts1d,
+                        MutMatRef<f64>({work_b.data(), cols}, 1, cols), sa);
+                    if (err.is_err()) return err;
+                    if (d + 1 < ndim) {
+                        keel::copy_n(work_b.data(), cols, work_a.data());
+                    }
+                    rem_size = cols;
+                }
+                out[q] = work_b[0];
+            }
+        }
+        return Error::ok();
+    }
+
     Array<usize> idx0(ndim, sa);
     Array<f64> frac(ndim, sa);
     const usize n_corners = usize{1} << ndim;
 
     for (usize q = 0; q < n_query; ++q) {
+        bool any_nan = false;
         bool out_of_bounds = false;
         for (usize d = 0; d < ndim; ++d) {
             const ArrayRef<f64> xq_ref = queries[d];
             const f64 xq = xq_ref[xq_ref.size() == 1 ? usize{0} : q];
             const ArrayRef<f64> g = grids[d];
-            if (is_nan(xq) || xq < g[0] || xq > g[g.size() - 1]) {
+            if (is_nan(xq)) {
+                any_nan = true;
+                break;
+            }
+            if (xq < g[0] || xq > g[g.size() - 1]) {
                 out_of_bounds = true;
                 break;
             }
@@ -1332,8 +1582,12 @@ Error interpn_pointwise(ArrayRef<f64> v, ArrayRef<usize> v_shape, ArrayRef<Array
             idx0[d] = i0;
             frac[d] = (denom != 0.0) ? (xq - g[i0]) / denom : 0.0;
         }
-        if (out_of_bounds) {
+        if (any_nan) {
             out[q] = kNaN;
+            continue;
+        }
+        if (out_of_bounds) {
+            out[q] = has_extrap_val ? extrap_val : kNaN;
             continue;
         }
         if (method == InterpNMethod::Nearest) {
