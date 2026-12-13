@@ -3,6 +3,7 @@
 #include "keel/algo.h"
 #include "keel/arena.h"
 #include "keel/array.h"
+#include "keel/core.h"
 #include "keel/math.h"
 #include "keel/thread_pool.h"
 
@@ -725,7 +726,7 @@ Error interp1_cols(ArrayRef<f64> x, MatRef<f64> y, ArrayRef<f64> xq, const Inter
             ArenaTemp ws = get_scratch();
             Allocator* salloc = ws.allocator();
             for (usize j = c0; j < c1; ++j) {
-                (void)interp1(x, y.col(j), xq, opts, out.col(j), salloc);
+                keel::discard(interp1(x, y.col(j), xq, opts, out.col(j), salloc));
             }
         });
     } else {
@@ -767,7 +768,7 @@ Error interp1_cols_f32(ArrayRef<f64> x, MatRef<f32> y, ArrayRef<f64> xq, const I
             for (usize i = 0; i < n; ++i) {
                 y64[i] = as<f64>(src[i]);
             }
-            (void)interp1(x, y64.as_ref(), xq, opts, o64.as_mut_ref(), salloc);
+            keel::discard(interp1(x, y64.as_ref(), xq, opts, o64.as_mut_ref(), salloc));
             const MutArrayRef<f32> dst = out.col(j);
             for (usize k = 0; k < nq; ++k) {
                 dst[k] = as<f32>(o64[k]);
@@ -824,8 +825,8 @@ Error interp1_cols_c64(ArrayRef<f64> x, MatRef<c64> y, ArrayRef<f64> xq, const I
                 yr[i] = src[i].real();
                 yi[i] = src[i].imag();
             }
-            (void)interp1(x, yr.as_ref(), xq, opts, rr.as_mut_ref(), salloc);
-            (void)interp1(x, yi.as_ref(), xq, imag_opts, ri.as_mut_ref(), salloc);
+            keel::discard(interp1(x, yr.as_ref(), xq, opts, rr.as_mut_ref(), salloc));
+            keel::discard(interp1(x, yi.as_ref(), xq, imag_opts, ri.as_mut_ref(), salloc));
             const MutArrayRef<c64> dst = out.col(j);
             for (usize k = 0; k < nq; ++k) {
                 dst[k] = c64(rr[k], ri[k]);

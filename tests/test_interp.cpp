@@ -1,4 +1,5 @@
 #include <stem/interp.h>
+#include "keel/core.h"
 #include "keel/format.h"
 #include "keel/math.h"
 #include "keel/string.h"
@@ -619,30 +620,30 @@ void dump_reference() {
     const keel::f64 xq_nu[6] = {-0.5, 0.25, 1.1, 2.7, 4.2, 5.5};
     keel::f64 out6[6] = {};
 
-    (void)stem::interp::interp1({x_nu, 5}, {y_nu, 5}, {xq_nu, 6},
-                                Interp1Options{Interp1Method::Spline}, {out6, 6});
+    keel::discard(stem::interp::interp1({x_nu, 5}, {y_nu, 5}, {xq_nu, 6},
+                                Interp1Options{Interp1Method::Spline}, {out6, 6}));
     dump_f64_array("spline_nu", out6);
-    (void)stem::interp::interp1({x_nu, 5}, {y_nu, 5}, {xq_nu, 6},
-                                Interp1Options{Interp1Method::Pchip}, {out6, 6});
+    keel::discard(stem::interp::interp1({x_nu, 5}, {y_nu, 5}, {xq_nu, 6},
+                                Interp1Options{Interp1Method::Pchip}, {out6, 6}));
     dump_f64_array("pchip_nu", out6);
-    (void)stem::interp::interp1({x_nu, 5}, {y_nu, 5}, {xq_nu, 6},
-                                Interp1Options{Interp1Method::Makima}, {out6, 6});
+    keel::discard(stem::interp::interp1({x_nu, 5}, {y_nu, 5}, {xq_nu, 6},
+                                Interp1Options{Interp1Method::Makima}, {out6, 6}));
     dump_f64_array("makima_nu", out6);
 
     const keel::f64 xq_in[4] = {0.25, 1.1, 2.7, 4.2};
     keel::f64 out4[4] = {};
-    (void)stem::interp::interp1({x_nu, 5}, {y_nu, 5}, {xq_in, 4}, {out4, 4});
+    keel::discard(stem::interp::interp1({x_nu, 5}, {y_nu, 5}, {xq_in, 4}, {out4, 4}));
     dump_f64_array("linear_nu", out4);
 
     // 2. Flat-boundary PCHIP & Makima
     const keel::f64 x_f[5] = {0.0, 1.0, 2.0, 3.0, 4.0};
     const keel::f64 y_f[5] = {1.0, 1.0, 5.0, 6.0, 6.0};
     const keel::f64 xq_f[6] = {0.25, 0.5, 0.75, 3.25, 3.5, 3.75};
-    (void)stem::interp::interp1({x_f, 5}, {y_f, 5}, {xq_f, 6},
-                                Interp1Options{Interp1Method::Pchip}, {out6, 6});
+    keel::discard(stem::interp::interp1({x_f, 5}, {y_f, 5}, {xq_f, 6},
+                                Interp1Options{Interp1Method::Pchip}, {out6, 6}));
     dump_f64_array("pchip_flat", out6);
-    (void)stem::interp::interp1({x_f, 5}, {y_f, 5}, {xq_f, 6},
-                                Interp1Options{Interp1Method::Makima}, {out6, 6});
+    keel::discard(stem::interp::interp1({x_f, 5}, {y_f, 5}, {xq_f, 6},
+                                Interp1Options{Interp1Method::Makima}, {out6, 6}));
     dump_f64_array("makima_flat", out6);
 
     // 3. 2D gridded interpolation (non-uniform Linear + Spline, uniform Cubic)
@@ -658,11 +659,11 @@ void dump_reference() {
     const keel::f64 q2x[3] = {0.35, 1.2, 2.4};
     const keel::f64 q2y[3] = {-0.4, 0.8, 2.1};
     keel::f64 out2[3] = {};
-    (void)stem::interp::interp2_pointwise(v2_ref, {xg, 4}, {yg, 4}, {q2x, 3}, {q2y, 3},
-                                          Interp2Method::Linear, {out2, 3});
+    keel::discard(stem::interp::interp2_pointwise(v2_ref, {xg, 4}, {yg, 4}, {q2x, 3}, {q2y, 3},
+                                          Interp2Method::Linear, {out2, 3}));
     dump_f64_array("interp2_linear", out2);
-    (void)stem::interp::interp2_pointwise(v2_ref, {xg, 4}, {yg, 4}, {q2x, 3}, {q2y, 3},
-                                          Interp2Method::Spline, {out2, 3});
+    keel::discard(stem::interp::interp2_pointwise(v2_ref, {xg, 4}, {yg, 4}, {q2x, 3}, {q2y, 3},
+                                          Interp2Method::Spline, {out2, 3}));
     dump_f64_array("interp2_spline", out2);
 
     // Uniform 2D cubic
@@ -675,8 +676,8 @@ void dump_reference() {
     }
     const keel::f64 qux[3] = {0.4, 1.3, 2.6};
     const keel::f64 quy[3] = {0.7, 1.8, 2.2};
-    (void)stem::interp::interp2_pointwise(keel::MatRef<keel::f64>(v2u, 4, 4), {ug, 4}, {ug, 4},
-                                          {qux, 3}, {quy, 3}, Interp2Method::Cubic, {out2, 3});
+    keel::discard(stem::interp::interp2_pointwise(keel::MatRef<keel::f64>(v2u, 4, 4), {ug, 4}, {ug, 4},
+                                          {qux, 3}, {quy, 3}, Interp2Method::Cubic, {out2, 3}));
     dump_f64_array("interp2_cubic", out2);
 
     // 4. 3D trilinear
@@ -696,25 +697,25 @@ void dump_reference() {
     const keel::f64 q3y[2] = {0.0, 1.25};
     const keel::f64 q3z[2] = {0.8, 1.6};
     keel::f64 out3[2] = {};
-    (void)stem::interp::interp3_pointwise(keel::VolRef<keel::f64>(v3, 3, 3, 2), {g3x, 3},
+    keel::discard(stem::interp::interp3_pointwise(keel::VolRef<keel::f64>(v3, 3, 3, 2), {g3x, 3},
                                           {g3y, 3}, {g3z, 2}, {q3x, 2}, {q3y, 2}, {q3z, 2},
-                                          Interp3Method::Linear, {out3, 2});
+                                          Interp3Method::Linear, {out3, 2}));
     dump_f64_array("interp3_linear", out3);
 
     // 5. pp_deriv & pp_integ on non-uniform not-a-knot cubic spline
     keel::f64 sp_coefs[4 * 4] = {};
-    (void)stem::interp::spline_pp_coefs({x_nu, 5}, {y_nu, 5},
-                                        keel::MutMatRef<keel::f64>(sp_coefs, 4, 4));
+    keel::discard(stem::interp::spline_pp_coefs({x_nu, 5}, {y_nu, 5},
+                                        keel::MutMatRef<keel::f64>(sp_coefs, 4, 4)));
     const keel::MatRef<keel::f64> sp_ref(sp_coefs, 4, 4);
     auto dres = stem::interp::pp_deriv(sp_ref, 1);
-    (void)stem::interp::ppval_nd({x_nu, 5}, dres.value().view(), 1, {xq_in, 4},
-                                 keel::MutMatRef<keel::f64>(out4, 1, 4));
+    keel::discard(stem::interp::ppval_nd({x_nu, 5}, dres.value().view(), 1, {xq_in, 4},
+                                 keel::MutMatRef<keel::f64>(out4, 1, 4)));
     dump_f64_array("pp_deriv1", out4);
 
     keel::f64 icoefs[4 * 5] = {};
-    (void)stem::interp::pp_integ({x_nu, 5}, sp_ref, keel::MutMatRef<keel::f64>(icoefs, 4, 5));
-    (void)stem::interp::ppval_nd({x_nu, 5}, keel::MatRef<keel::f64>(icoefs, 4, 5), 1, {xq_in, 4},
-                                 keel::MutMatRef<keel::f64>(out4, 1, 4));
+    keel::discard(stem::interp::pp_integ({x_nu, 5}, sp_ref, keel::MutMatRef<keel::f64>(icoefs, 4, 5)));
+    keel::discard(stem::interp::ppval_nd({x_nu, 5}, keel::MatRef<keel::f64>(icoefs, 4, 5), 1, {xq_in, 4},
+                                 keel::MutMatRef<keel::f64>(out4, 1, 4)));
     dump_f64_array("pp_integ", out4);
 }
 
