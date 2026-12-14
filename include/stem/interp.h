@@ -20,6 +20,7 @@ using keel::Error;
 using keel::f32;
 using keel::f64;
 using keel::i32;
+using keel::i64;
 using keel::MatRef;
 using keel::MutArrayRef;
 using keel::MutMatRef;
@@ -269,6 +270,24 @@ struct PpDerivResult {
     }
 };
 
+struct AugkntResult {
+    Array<f64> knots;
+    i64 addl = 0;
+
+    AugkntResult() noexcept = default;
+    explicit AugkntResult(Allocator* alloc) noexcept : knots(alloc) {}
+};
+
+struct PpRestrictResult {
+    Array<f64> breaks;
+    Array<f64> coefs;
+    usize pieces = 0;
+    usize order = 0;
+
+    PpRestrictResult() noexcept = default;
+    explicit PpRestrictResult(Allocator* alloc) noexcept : breaks(alloc), coefs(alloc) {}
+};
+
 /// Greville knot averages: `out[i] = mean(t[i+1 .. i+k-1])` for `i = 0 .. t.size() - k - 1`.
 /// Requires `2 <= k <= t.size()` and `out.size() >= t.size() - k`.
 [[nodiscard]] Error aveknt(ArrayRef<f64> t, i32 k, MutArrayRef<f64> out) noexcept;
@@ -276,6 +295,12 @@ struct PpDerivResult {
 /// Augments knot sequence by replicating first and last knots to multiplicity `k`
 /// (`out.size()` must be at least `knots.size() + 2 * (k - 1)`).
 [[nodiscard]] Error augknt(ArrayRef<f64> knots, i32 k, MutArrayRef<f64> out) noexcept;
+
+/// Augments knot sequence to end-knot multiplicity `k` with optional interior multiplicities
+/// (`mults` empty preserves existing multiplicities; scalar sets all interior multiplicities;
+/// vector must match interior break count). Also returns `addl = k - left_mult`.
+[[nodiscard]] Result<AugkntResult> augknt_ex(ArrayRef<f64> knots, i32 k, ArrayRef<usize> mults,
+                                             bool has_mults, Allocator* alloc = nullptr);
 
 /// Expands breakpoints and multiplicities into a repeated knot sequence.
 [[nodiscard]] Result<Array<f64>> brk2knt(ArrayRef<f64> breaks, ArrayRef<usize> mults,
@@ -289,6 +314,63 @@ struct PpDerivResult {
 /// column-major `out` of shape `(dim x xq.size())`.
 [[nodiscard]] Error ppval_nd(ArrayRef<f64> breaks, MatRef<f64> coefs, usize dim, ArrayRef<f64> xq,
                              MutMatRef<f64> out) noexcept;
+
+/// Same as `ppval_nd`, with explicit `left_limit` flag (for strict `<` piece selection at knots).
+[[nodiscard]] Error ppval_nd_ex(ArrayRef<f64> breaks, MatRef<f64> coefs, usize dim, ArrayRef<f64> xq,
+                                bool left_limit, MutMatRef<f64> out) noexcept;
+
+/// Restricts a 1D `dim`-valued PP to subinterval `[a, b]` (`a < b`) with Ruffini-Horner re-centering.
+[[nodiscard]] Result<PpRestrictResult> pp_restrict(ArrayRef<f64> breaks, MatRef<f64> coefs, usize dim,
+                                                   f64 a, f64 b, Allocator* alloc = nullptr);
+
+/// Extracts single 1-based piece `piece_idx` from a 1D `dim`-valued PP.
+[[nodiscard]] Result<PpRestrictResult> pp_piece(ArrayRef<f64> breaks, MatRef<f64> coefs, usize dim,
+                                                usize piece_idx, Allocator* alloc = nullptr);
+
+/// Multiplies two PPs on shared breaks/pieces/dim (`out` is `(dim * pieces) x (k1 + k2 - 1)`).
+[[nodiscard]] Error pp_combine_mul(MatRef<f64> c1, MatRef<f64> c2, usize dim, usize pieces,
+                                   MutMatRef<f64> out) noexcept;
+
+/// Computes `wa * c1 + wb * c2` on shared breaks/pieces/dim, right-aligning polynomial powers
+/// into `(dim * pieces) x max(c1.cols(), c2.cols())`.
+[[nodiscard]] Error pp_combine_lin(MatRef<f64> c1, f64 wa, MatRef<f64> c2, f64 wb,
+                                   MutMatRef<f64> out) noexcept;
+
+/// Applies linear matrix transform `A` (`out_dim x dim`) to vector-valued PP coefs (`(dim * pieces) x order`)
+/// into `out` (`(out_dim * pieces) x order`).
+[[nodiscard]] Error pp_mat_transform(MatRef<f64> A, MatRef<f64> coefs, usize dim, usize pieces,
+                                     MutMatRef<f64> out) noexcept;
+
+/// Builds vector-valued not-a-knot cubic spline coefficients for `y_d_by_n` (`d x x.size()`)
+/// into `coefs_dL_by_4` (`(d * pieces) x 4`).
+[[nodiscard]] Error csapi_1d_nd(ArrayRef<f64> x, MatRef<f64> y_d_by_n,
+                                MutMatRef<f64> coefs_dL_by_4, Allocator* alloc = nullptr);
+
+/// Builds separable bivariate not-a-knot cubic spline coefficients on grid `(x1, x2)` for `z` (`n1 x n2`)
+/// into 4D column-major `[L1, 4, L2, 4]` buffer.
+[[nodiscard]] Error csapi_2d(ArrayRef<f64> x1, ArrayRef<f64> x2, MatRef<f64> z_n1_by_n2,
+                             MutArrayRef<f64> coefs_L1_4_L2_4, Allocator* alloc = nullptr);
+
+/// Evaluates 2D bivariate PP `[L1, k1, L2, k2]` on grid `xq1 x xq2` into `out` (`xq1.size() x xq2.size()`).
+[[nodiscard]] Error ppval_2d_grid(ArrayRef<f64> b1, ArrayRef<f64> b2, ArrayRef<f64> coefs,
+                                  usize k1, usize k2, ArrayRef<f64> xq1, ArrayRef<f64> xq2,
+                                  bool left1, bool left2, MutMatRef<f64> out) noexcept;
+
+/// Evaluates 2D bivariate PP `[L1, k1, L2, k2]` at scattered points `(xq1[p], xq2[p])`.
+[[nodiscard]] Error ppval_2d_pts(ArrayRef<f64> b1, ArrayRef<f64> b2, ArrayRef<f64> coefs,
+                                 usize k1, usize k2, ArrayRef<f64> xq1, ArrayRef<f64> xq2,
+                                 bool left1, bool left2, MutArrayRef<f64> out) noexcept;
+
+/// Partially differentiates 2D bivariate PP `[L1, k1, L2, k2]` by orders `(d1, d2)`
+/// into `[L1, pp_deriv_order(k1, d1), L2, pp_deriv_order(k2, d2)]`.
+[[nodiscard]] Error pp_deriv_2d(ArrayRef<f64> coefs, usize L1, usize k1, usize L2, usize k2,
+                                i32 d1, i32 d2, MutArrayRef<f64> out_coefs) noexcept;
+
+/// Builds Reinsch / de Boor cubic smoothing spline coefficients of shape `(n - 1) x 4`.
+/// `p_in < 0` or `NaN` selects default smoothing parameter automatically.
+[[nodiscard]] Error csaps_pp_coefs(ArrayRef<f64> x, ArrayRef<f64> y, f64 p_in,
+                                   ArrayRef<f64> weights, MutMatRef<f64> coefs,
+                                   f64* p_out = nullptr, Allocator* alloc = nullptr);
 
 /// Computes the output polynomial order when differentiating a PP of `order` `deriv_order` times.
 [[nodiscard]] constexpr usize pp_deriv_order(usize order, i32 deriv_order) noexcept {
